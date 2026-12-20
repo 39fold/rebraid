@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CI_WORK: ${{ github.workspace }}/.cache/agent-work/ci
+      TMPDIR: ${{ github.workspace }}/.cache/agent-work/ci/tmp
+      TMP: ${{ github.workspace }}/.cache/agent-work/ci/tmp
+      TEMP: ${{ github.workspace }}/.cache/agent-work/ci/tmp
+      XDG_CACHE_HOME: ${{ github.workspace }}/.cache/agent-work/ci/tmp
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Prepare confined workspace
+        run: mkdir -p "$TMPDIR" "$CI_WORK/reports" "$CI_WORK/odin"
+
+      - name: Check whitespace and automation scripts
+        run: |
+          git diff --check HEAD^ HEAD
+          for script in tools/ci/browser.sh tools/ci/browser_test.sh; do bash -n "$script"; done
+          shellcheck tools/ci/browser.sh tools/ci/browser_test.sh
+          bash tools/ci/browser_test.sh
+
+      # Official dev-2026-12 release, source revision
+      # 709b1cf510c95f4890976aae2f57e06e2efde230. Never follow a nightly/latest URL.
+      - name: Provision pinned Odin toolchain
+        run: |
+          curl --fail --silent --show-error --location --retry 3 --max-time 180 \
+            --proto '=https' --proto-redir '=https' \
+            https://github.com/odin-lang/Odin/releases/download/dev-2026-12/odin-linux-amd64-dev-2026-12.tar.gz \
+            --output "$CI_WORK/odin.tar.gz"
+          printf '%s  %s\n' \
+            ba6a84b22abf05827792352b859a573ddca5c25c7fd1743ca9194609b11fec01 \
+            "$CI_WORK/odin.tar.gz" | sha256sum --check --strict
+          tar -xzf "$CI_WORK/odin.tar.gz" -C "$CI_WORK/odin" --strip-components=1
+          "$CI_WORK/odin/odin" version | tee "$CI_WORK/reports/odin-version.log"
+          grep -Eq ':709b1cf$' "$CI_WORK/reports/odin-version.log"
+          echo "$CI_WORK/odin" >> "$GITHUB_PATH"
+
+      - name: Run native tests
+        run:
+          odin run build.odin -file -- test 2>&1 | tee
+          "$CI_WORK/reports/native.log"
+
+      - name: Check tool usage and cross-target compilation
+        run: |
+          odin run build.odin -file -- --help
+          odin check build.odin -file -target:windows_amd64 -vet -warnings-as-errors
+          odin check build.odin -file -target:darwin_arm64 -vet -warnings-as-errors
+
+      - name: Build Wasm and replay browser regressions
+        timeout-minutes: 8
+        run: exec bash tools/ci/browser.sh
+
+      - name: Retain synthetic test diagnostics
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .cache/agent-work/ci/reports/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Retain verified browser build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sourcegrove-browser-${{ github.sha }}
+          path: dist/browser/
+          if-no-files-found: error
+          retention-days: 7

@@ -1,16 +1,14 @@
 # Deterministic graph layout
 
-An allocation-free Odin package for bounded two-dimensional force settling.
-Stable page order gives deterministic positions; geometry supports navigation,
-not factual similarity. State holds positions, edges, ticks and activity. Callers
-check the booleans returned by reset, add_edge and move; stop stepping when settled.
+Allocation-free Odin force layout: stable page order produces deterministic 2D
+positions for navigation, not factual similarity. `State` holds positions, edges,
+ticks and activity. Check `reset`, `add_edge` and `move` results; step until inactive.
 
-Bounds: 1000 nodes, 8000 physical springs and 1200 settling ticks. Self-links do not
-add a spring, and parallel relationships share the physical edge. Typed and directed
-relationship evidence remains separate. Selection and viewport belong to the browser.
-These are layout-kernel bounds; the library snapshot boundary remains 500 pages
-and 4000 semantic edges. Larger browser graphs and their performance are unqualified.
+Bounds: 1,000 nodes, 8,000 springs, 1,200 ticks. Self-links add no spring; parallel
+relationships share one. Type/direction evidence stays separate; selection and
+viewport belong to the browser. Library snapshots remain limited to 500 pages and
+4,000 semantic edges; larger browser graphs and performance are unqualified.
 
-Run `odin run build.odin -file -- test` from the repository root. Tests cover
-repeatability, topology, stability, pinning, coincident nodes, invalid input,
-capacity and empty graphs. They do not qualify rendered clarity or performance.
+Run `odin run build.odin -file -- test` from the root. Tests cover repeatability,
+topology, stability, pinning, coincident nodes, invalid/empty input and capacity;
+rendered clarity and performance need [browser checks](../../docs/TESTING.md#browser-and-manual-acceptance).
