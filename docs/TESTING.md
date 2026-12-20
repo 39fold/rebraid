@@ -2,7 +2,9 @@
 
 ## Automated checks
 
-Run from the repository root with Odin `709b1cf`:
+Use Odin `709b1cf` from the repository root; stop previews before rebuilding.
+Before compiling, set `TMPDIR`, `TMP`, `TEMP` and `XDG_CACHE_HOME` inside one
+ignored `.cache/agent-work/<task>/` workspace.
 
 ```sh
 odin run build.odin -file -- test
@@ -10,11 +12,8 @@ odin run build.odin -file -- build
 odin run build.odin -file -- test-browser
 ```
 
-Stop an existing preview before rebuilding. Native tests enforce memory
-tracking, bad-memory failures, deterministic seeds, vetting and warnings as
-errors. The build packages the current Wasm, browser assets and licence notices
-without installing tools. For tooling changes, also check usage and cross-target
-compilation:
+Native tests enforce memory checks, deterministic seeds, vetting and warnings as
+errors. Builds install nothing. For tooling changes, also run:
 
 ```sh
 odin run build.odin -file -- --help
@@ -22,89 +21,98 @@ odin check build.odin -file -target:windows_amd64 -vet -warnings-as-errors
 odin check build.odin -file -target:darwin_arm64 -vet -warnings-as-errors
 ```
 
-Cross-compilation does not establish runtime acceptance. Confine compiler
-temporary/cache directories to the repository.
+Open the printed `/tests/` URL in a fresh private window, choose **Run checks**,
+inspect the embedded app, then stop the server. Tests use synthetic data, refuse
+existing libraries and never call models. Cross-compilation is not runtime acceptance.
 
-The browser command prints a temporary `/tests/` URL. Open a fresh private
-window, choose **Run checks**, and inspect the embedded app. The suite refuses
-existing library data and uses synthetic sources/replies without contacting
-models. It requires no Node runner. A running server alone is not a browser
-pass.
+## GitHub Actions
+
+[Verify](../.github/workflows/ci.yml) runs on PRs, `main` pushes, merge queues and
+manual dispatch: whitespace, shell lint, runner regressions, native tests,
+cross-target checks, Wasm build and headless Chrome. Missing results and timeouts fail.
+
+CI verifies the official Odin archive's SHA-256 and revision. Update version,
+digest and revision guard together. Actions are SHA-pinned; checkout credentials
+are not retained. The token is read-only. CI deploys nothing.
+
+Local Linux runners:
+
+```sh
+bash tools/ci/browser_test.sh  # Synthetic; no Chrome or Odin needed
+bash tools/ci/browser.sh
+```
+
+The browser runner needs Odin, Chrome, ChromeDriver, curl, jq and `setsid`.
+Overrides: `CHROME_BIN` and `CHROMEWEBDRIVER` (driver directory). It uses a fresh
+incognito profile without weakening browser security.
+
+Polling has a 240-second elapsed deadline, including time spent waiting for
+WebDriver. `SOURCEGROVE_BROWSER_TIMEOUT_SECONDS` can reduce it to 1–240 seconds;
+each polling request is capped by the remaining budget. Late passes fail.
+Cancellation interrupts active requests as well as compiler/browser startup.
+
+Scripts print unique report paths under `.cache/agent-work/ci/reports/`.
+`run.json` records status/exit code; browser reports include results, screenshot,
+logs and versions when available. `browser.json` retains the last complete,
+validated snapshot if a request fails or is cancelled. WebDriver replies must
+contain exactly one JSON object; empty, whitespace-only, multiple-document and
+non-object replies fail before replacing that snapshot. The latest raw reply and
+curl errors are separate `webdriver-response.json` and `webdriver-error.log`
+files. Cleanup stops owned processes and removes
+profiles/executables; failed cleanup retains its workspace. CI keeps diagnostics
+and successful builds for seven days.
 
 ## Coverage
 
-- Intake preserves immutable text/Markdown/caption originals, Unicode, duplicate
-  metadata, exact UTF-16 spans, timing and attribution through publication and
-  tar.
-- Compilation/Ask check bounds, corrections, unknown/legacy evidence, stale
-  context, primary proof, findings/briefs and unchanged data on failure;
-  default-context grouping must reach publication.
-- Drafts and Include all exercise serialized autosave, newer edits after older
-  acknowledgements, conflicts, saved/local comparison, receipt recovery and
-  focus.
-- Storage/restore check atomic revisions/before images, receipts, inspected
-  replacement and cross-library guards.
-- Connections cover independent evidence, isolated pages, tentative/published
-  distinctions, Keep/Remove, stale leads, complete lists and stable geometry.
-- Worker/provider/helper checks cover early boot, cancelled/late requests,
-  persistent errors, model selection, bounded subprocesses, partial URL batches,
-  explicit retries and session/origin/request-owned cancellation.
-
-Tests belong beside Odin source or in [tests/browser](../tests/browser).
-[Operating limits](ARCHITECTURE.md#operating-limits) are refusal boundaries;
-changing them requires meaningful boundary and existing-data checks.
+Tests live beside Odin source and in [tests/browser](../tests/browser): evidence
+integrity, compilation/Ask, draft races, atomic storage/restore, graph navigation
+and worker/provider/helper failures. Changes to
+[operating limits](ARCHITECTURE.md#operating-limits) require boundary and existing-data checks.
 
 ## Browser and manual acceptance
 
-Use disposable synthetic libraries. Never replace a personal library for a
-check.
+Use disposable synthetic libraries.
 
-- Navigate by keyboard and an actual screen reader. Check labels, visible focus,
-  modal return, persistent save/error/progress status and return from evidence.
-- Check 320px reflow, 200% text, actual 400% browser zoom, contrast, light/dark,
-  forced colours and reduced motion, including long/empty/loading/error states.
-- Save, edit, reload and restart. Exercise two tabs, stale drafts, lost/late
-  acknowledgements, uncertain receipts, cancellation, library replacement and
-  unsaved forms. No newer input or foreign-library write may be lost.
-- Inspect sparse/dense graphs, isolated pages, both endpoints, complete lists,
-  non-drag pan/zoom and viewport/focus retention after navigation and
-  Keep/Remove.
-- Exercise quota/storage failure and backup download/inspection/restore,
-  including Unicode captions and old format-2 records. Browser restart, OS
-  restart and power loss are separate qualification cases.
+- Keyboard/screen reader, focus, modal/evidence return and save/error status.
+- 320px reflow, 200% text, actual 400% zoom, contrast, light/dark, forced colours,
+  reduced motion and long/empty/loading/error states.
+- Save/reload/restart, two-tab conflicts, late/lost replies, cancellation and
+  library replacement: retain unsaved input; prevent cross-library writes.
+- Replace a library from a second worker while an Ask reply is pending.
+  Check both a valid reply and one requiring correction. Neither may trigger
+  another request or return an answer until the library is reloaded.
+- Check source suggestions in both directions, including repeated lines and
+  non-BMP text. Restore must refuse empty lead spans and altered originals
+  even when metadata omits the file.
+- Sparse/dense graphs, isolated pages, complete lists, non-drag controls and stable viewport.
+- Quota failures and backup/restore with Unicode captions and old format-2 records.
+  Qualify browser/OS restart and power loss separately.
 
-For optional URL intake, run `local` at the stable origin described in the
-[README](../README.md#youtube-urls). `check-video` accepts a shell-quoted public
-video URL and optional caption language, without opening a library or model.
-Check missing captions/language, duplicates, playlist limits, incomplete lists,
-partial completion, helper restart, cancellation during retrieval/save and
-actual Windows/macOS descendant cleanup. Source files and captions must retain
-exact bytes, precision, overlaps and legitimate repeats. No
-cookies/config/plugins/proxy or remote acquisition service should be introduced
-by a test.
+For URL intake, use the [stable local origin](../README.md#youtube-urls). Check
+missing captions/languages, duplicates, playlist bounds/incomplete lists, partial
+completion, helper restart, retries, cancellation during retrieval/save and
+Windows/macOS descendant cleanup. Preserve caption bytes, precision, overlaps and
+repeats; use no cookies, config, plugins, proxy or relay.
+`check-video URL [language]` tests a shell-quoted public URL without a library/model.
+The [capture trial](../tests/browser/capture.html) covers loaded DOM only.
 
-Use a separate research library for explicit endpoint/model/context trials.
-Check omissions, caveats, support, duplication and connections against the
-original source. Citation matching does not establish quality. The optional
-[capture trial](../tests/browser/capture.html) samples loaded YouTube DOM; it
-does not qualify whole-video coverage or integrated cue provenance.
+Model trials need a separate library and recorded endpoint/model/context. Compare
+coverage, caveats, support, duplication and connections against originals.
 
 ## Recorded verification and limits
 
-Latest recorded evidence, 2026-12-11:
+Recorded 2026-12-12; these are separate checks:
 
-| Check                    | Result and scope                                                                                                   |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------ |
-| Native Odin suite        | 90 tests passed with memory enforcement                                                                            |
-| Portable Wasm workflows  | 14 cases passed in an independent module harness; not a browser-rendering result                                   |
-| Worker/provider adapter  | Referenced answers, bounded correction, explicit save and cancellation passed with a thread bridge/in-memory store |
-| Actual browser           | An earlier 24-case replay passed; the expanded 28-case suite awaits a complete rendered replay                     |
-| Local URL import and Ask | User-reported successful use; exact latest model/browser configuration unrecorded                                  |
+| Check | Result |
+| --- | --- |
+| Native | 90 passed with memory enforcement |
+| Wasm | 14 passed in an independent harness |
+| Worker/provider | Referenced answers, correction, save and cancellation passed with thread bridge/in-memory storage |
+| Browser | 28 passed, Linux Chrome for Testing 159.0.8154.59; screenshot inspected; loopback permission required |
+| Runner | 32 synthetic cases passed with jq 1.6: startup, active-request cancellation, result/error retention, empty/invalid response rejection, failed checks, deadlines and invalid timeout bounds; TERM-ignoring descendants included |
+| URL import/Ask | User-reported success; latest model/browser unrecorded |
 
-The loopback preview was blocked by sandbox permissions during agent validation.
-Broad browser/OS support, manual accessibility, independent offline egress
-blocking, large-library performance, playlists and production model quality
-remain unqualified. A real-transcript quality audit found omissions and
-under-supported claims, so successful mechanics do not justify a general
-research-quality claim. No Go parity, WCAG conformance or measured productivity
-improvement is claimed.
+Hosted CI has not run. Manual accessibility, broad browser/OS support, offline
+egress blocking, large-library performance, playlists and model quality remain
+unqualified. A transcript audit found omissions and under-supported claims.
+No Go parity, WCAG or productivity claim.
