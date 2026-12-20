@@ -73,6 +73,15 @@
 !/licenses/
 !/licenses/*.txt
 
-# Dotfiles remain local even in an allowed directory. Only this file is shared.
+# Dotfiles remain local unless explicitly allowed here.
 .*
 !/.gitignore
+
+# Deliberately shared GitHub automation; keep all other dotfiles local.
+!/.github/
+!/.github/workflows/
+!/.github/workflows/ci.yml
+!/.github/dependabot.yml
+!/tools/ci/
+!/tools/ci/browser.sh
+!/tools/ci/browser_test.sh
