@@ -1,6 +1,6 @@
 import { createEngine, toBase64, fromBase64 } from "../engine.js";
 import { endpoint, check, generate } from "../provider.js";
-import { createRequests } from "../requests.js";
+import { createRequests, createSearch } from "../requests.js";
 import { openStore } from "../storage.js";
 import { createDraftSaver } from "../draft-save.js";
 
@@ -20,6 +20,27 @@ const assert = {
 };
 const cases=[];
 const test=(name,run)=>cases.push({name,run});
+test("search collapses bursts, limits in-flight reads and yields to navigation", async () => {
+  const timers = new Map(), calls = [];
+  let query, release, sequence = 0;
+  const search = createSearch(async () => {
+    calls.push(query);
+    await new Promise(resolve => { release = resolve; });
+  }, error => { throw error; }, fn => { timers.set(++sequence, fn); return sequence; }, id => timers.delete(id));
+  const fire = () => {
+    assert.equal(timers.size, 1);
+    const fn = timers.get(sequence); timers.delete(sequence); return fn();
+  };
+  for (query of ["a", "ab", "abc"]) search.changed();
+  const first = fire();
+  for (query of ["abcd", "abcde"]) { search.changed(); await fire(); }
+  assert.deepEqual(calls, ["abc"]);
+  release(); await Promise.resolve(); await Promise.resolve();
+  assert.deepEqual(calls, ["abc", "abcde"]);
+  search.changed(); await fire(); search.cancel(); release(); await first;
+  assert.equal(calls.length, 2);
+  search.changed(); search.cancel(); assert.equal(timers.size, 0);
+});
 test("review autosave serializes edits, drains latest input and preserves failed or uncertain saves", async () => {
   const calls=[],states=[],timers=new Map();let value="first",sequence=0;
   const saver=createDraftSaver({read:()=>value,write:snapshot=>new Promise((resolve,reject)=>calls.push({snapshot,resolve,reject})),onState:state=>states.push({...state}),schedule:callback=>{timers.set(++sequence,callback);return sequence;},unschedule:id=>timers.delete(id)});
@@ -48,6 +69,158 @@ const wasmReady = async () => {
   if (!response.ok) throw Error("Build the browser artifact first");
   return new Uint8Array(await response.arrayBuffer());
 };
+
+test("retained files reopen at the size limit and invalid Base64 is refused", async () => {
+  for (const invalid of ["AA", "A===", "====", "A=A=", "A A=", "AAAA\nAAA", "AAAAAA-="])
+    assert.throws(() => fromBase64(invalid), /encoding/);
+  const engine = await createEngine(await wasmReady()), id = crypto.randomUUID();
+  engine.command({ op: "init", vaultId: crypto.randomUUID(), id, now: "2026-12-20T12:00:00Z" });
+  engine.command({ op: "commit", id, revision: 1 });
+  const files = engine.files(), path = "legacy/raw/retained.bin";
+  for (const size of [4 << 20, 25 << 20]) {
+    const bytes = new Uint8Array(size);
+    bytes[0] = 255; bytes[size - 1] = 42;
+    const encoded = toBase64(bytes);
+    files.set(path, encoded);
+    engine.load(files, 2);
+    assert.equal(engine.files().get(path), encoded);
+  }
+  assert.throws(() => fromBase64(toBase64(new Uint8Array((25 << 20) + 1))), /bounds/);
+});
+
+test("large portable sources retain BOM, escaped text and distant UTF-16 passages", async () => {
+  const engine = await createEngine(await wasmReady()), vaultId = crypto.randomUUID();
+  const now = "2026-12-20T12:00:00Z", id = crypto.randomUUID(), encoder = new TextEncoder();
+  engine.command({ op: "init", vaultId, now, id });
+  engine.command({ op: "commit", id, revision: 1 });
+  const initial = engine.files(), tail = "😀 Evidence.";
+  for (const [size, fill] of [[20 << 20, "a"], [9 << 20, '"']]) {
+    const body = "\ufeff" + fill.repeat(size - 3 - encoder.encode(tail).length) + tail;
+    const bytes = encoder.encode(body), files = new Map(initial);
+    const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map(b => b.toString(16).padStart(2, "0")).join("");
+    files.set(`sources/${hash}/source.txt`, bytes);
+    files.set(`sources/${hash}/meta.json`, encoder.encode(JSON.stringify({ hash, title: "Large", createdAt: now, labels: [], originals: [] })));
+    engine.load(files, 2);
+    engine.importArchive(engine.exportArchive(), 3);
+    const item = engine.command({ op: "item", kind: "source", itemId: hash }).result;
+    assert.ok(item.body === body, "Restored text must be identical");
+    const change = engine.command({ op: "excerpt", id: crypto.randomUUID(), now, vaultId, sourceHash: hash,
+      title: "Tail", start: body.length - tail.length, end: body.length });
+    engine.command({ op: "commit", id: change.id, revision: 4 });
+    const review = engine.command({ op: "review", reviewId: change.result.id }).result;
+    assert.equal(review.changes[0].page.citations[0].quote, tail);
+  }
+});
+
+test("source leads are symmetric and restore checks empty proof and unlisted originals", async () => {
+  const wasm = await wasmReady(), engine = await createEngine(wasm), preview = await createEngine(wasm);
+  const vaultId = crypto.randomUUID(), encoder = new TextEncoder();
+  const mutate = (op, args = {}) => {
+    const id = crypto.randomUUID();
+    const output = engine.command({ op, id, vaultId, now: "2026-12-20T12:00:00Z", ...args });
+    engine.command({ op: "commit", id, revision: output.baseRevision + 1 });
+    return output.result;
+  };
+  mutate("init");
+  const add = (title, body) => mutate("intake", { title, fileName: "source.txt", original: toBase64(encoder.encode(body)) }).id;
+  const prefix = "Introduction 😀\n".repeat(100);
+  const a = add("First", prefix + "Redwood forests store carbon.");
+  const b = add("Second", "Redwood forests reduce erosion.");
+  const suggest = itemId => engine.command({ op: "suggestions", kind: "source", itemId }).result;
+  const [forward] = suggest(a), [reverse] = suggest(b);
+  assert.equal(forward.a.start, prefix.length);
+  assert.deepEqual(forward.a, reverse.b); assert.deepEqual(forward.b, reverse.a);
+  assert.equal(forward.reason, reverse.reason);
+  const empty = { ...forward.a, start: 0, end: 0, quote: "" };
+  assert.throws(() => mutate("keep-lead", { a: empty, b: forward.b }), /passage/);
+  const lead = mutate("keep-lead", { a: forward.a, b: forward.b });
+  assert.equal(suggest(a).length, 0); assert.equal(suggest(b).length, 0);
+  const files = engine.files(), corrupt = new Map(files);
+  corrupt.set("connection-leads.json", encoder.encode(JSON.stringify({ formatVersion: 1, leads: [{ ...lead, a: empty }] })));
+  assert.throws(() => preview.load(corrupt), /passage/);
+  const extra = encoder.encode("Unlisted original");
+  const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", extra))].map(byte => byte.toString(16).padStart(2, "0")).join("");
+  const path = `sources/${a}/originals/${hash}.bin`;
+  files.set(path, extra);
+  preview.load(files);
+  const archive = preview.exportArchive();
+  preview.importArchive(archive);
+  assert.equal(preview.files().get(path), toBase64(extra));
+  const index = archive.findIndex((byte, i) => byte === extra[0] && extra.every((value, j) => archive[i+j] === value));
+  assert.ok(index >= 0);
+  archive[index] ^= 1;
+  assert.throws(() => preview.importArchive(archive), /original failed verification/);
+  assert.equal(engine.command({ op: "connections" }).result.leads.length, 1);
+});
+
+test("equal-version restored drafts must match the exact review inspected", async () => {
+  const engine = await createEngine(await wasmReady()), vaultId = crypto.randomUUID();
+  const mutate = (op, fields = {}) => {
+    const id = crypto.randomUUID();
+    const output = engine.command({ op, vaultId, id, now: "2026-12-20T12:00:00Z", ...fields });
+    engine.command({ op: "commit", id, revision: output.baseRevision + 1 });
+    return output.result;
+  };
+  mutate("init");
+  const quote = "Test evidence.";
+  const source = mutate("intake", { title: "Source", fileName: "source.txt", original: toBase64(new TextEncoder().encode(quote)) });
+  const review = mutate("excerpt", { sourceHash: source.id, title: "Page", start: 0, end: quote.length });
+  const reviewId = review.id, original = engine.exportArchive();
+  const preview = await createEngine(await wasmReady());
+  const files = engine.files(), path = `reviews/${reviewId}.json`;
+  const raw = new TextDecoder().decode(fromBase64(files.get(path)));
+  const altered = raw.replace(/("quote"\s*:\s*")Test evidence\./, '$1Fake evidence.');
+  assert.ok(raw !== altered);
+  const archive = new TextDecoder().decode(original), offset = archive.indexOf(raw);
+  assert.ok(offset >= 0);
+  const damaged = original.slice();
+  damaged.set(new TextEncoder().encode(altered), new TextEncoder().encode(archive.slice(0, offset)).length);
+  assert.throws(() => preview.importArchive(damaged), /immutable source passage/);
+  for (const corrupt of [
+    record => record.sourceHashes[0] = "0".repeat(64),
+    record => record.changes[0].page.citations[0].end++,
+  ]) {
+    const record = JSON.parse(raw); corrupt(record);
+    files.set(path, new TextEncoder().encode(JSON.stringify(record)));
+    assert.throws(() => preview.load(files), /missing|immutable source passage/);
+  }
+  assert.equal(engine.command({ op: "review", reviewId }).result.reviewHash, review.reviewHash);
+  const bulk = JSON.parse(raw), body = quote + " " + "x".repeat(18000 - quote.length - 1);
+  bulk.changes = Array.from({ length: 12 }, (_, i) => ({
+    ...bulk.changes[0], page: { ...bulk.changes[0].page, title: `Page ${i}`, body },
+  }));
+  bulk.draft = bulk.changes.map(() => ({ decision: "pending", body }));
+  files.set(path, new TextEncoder().encode(JSON.stringify(bulk)));
+  preview.load(files, 4);
+  const reviewHash = preview.command({ op: "review", reviewId }).result.reviewHash;
+  const largeSave = preview.command({ op: "draft", id: crypto.randomUUID(), now: "2026-12-20T12:00:00Z",
+    vaultId, reviewId, version: 1, reviewHash, draft: bulk.draft.map(item => ({ ...item, decision: "include" })) });
+  assert.ok(JSON.stringify(largeSave.result).length < 200);
+  preview.command({ op: "commit", id: largeSave.id, revision: 5 });
+  const persisted = preview.command({ op: "review", reviewId }).result;
+  assert.equal(persisted.reviewHash, largeSave.result.reviewHash);
+  assert.equal(persisted.draft[11].body, body); assert.equal(persisted.draft[11].decision, "include");
+  const edit = body => mutate("draft", { reviewId, version: 1, reviewHash: review.reviewHash, draft: [{ decision: "include", body: quote + body }] });
+  const displayed = edit(" First draft.");
+  const displayedDraft = engine.command({ op: "review", reviewId }).result.draft;
+  assert.equal(displayedDraft[0].body, quote + " First draft.");
+  assert.deepEqual(Object.keys(displayed).sort(), ["id", "reviewHash", "version"]);
+  engine.importArchive(original, 5);
+  const replacement = edit(" Restored draft.");
+  assert.equal(displayed.version, replacement.version);
+  assert.ok(displayed.reviewHash !== replacement.reviewHash);
+  const stale = { reviewId, version: displayed.version, reviewHash: displayed.reviewHash };
+  const before = engine.files();
+  assert.ok(!Object.hasOwn(JSON.parse(new TextDecoder().decode(fromBase64(before.get(`reviews/${reviewId}.json`)))), "reviewHash"));
+  assert.throws(() => mutate("approve", { ...stale, confirmation: "APPLY 1 CHANGES" }), /changed/);
+  assert.throws(() => mutate("reject", { ...stale, confirmation: "REJECT 1 REVIEW" }), /changed/);
+  assert.throws(() => mutate("draft", { ...stale, draft: displayedDraft }), /changed/);
+  assert.throws(() => mutate("draft", { ...stale, reviewHash: undefined, draft: displayedDraft }), /changed/);
+  assert.deepEqual(engine.files(), before);
+  const inspected = engine.command({ op: "review", reviewId }).result;
+  assert.equal(inspected.reviewHash, replacement.reviewHash);
+  mutate("approve", { ...stale, reviewHash: inspected.reviewHash, confirmation: "APPLY 1 CHANGES" });
+});
 
 test("Wasm grouping corrects unchanged batches and preserves evidence on refusal, publication and backup", async () => {
   const wasm = await wasmReady();
@@ -98,8 +271,8 @@ test("Wasm grouping corrects unchanged batches and preserves evidence on refusal
     assert.ok(reviewId); const review = query("review", { reviewId });
     assert.equal(review.compilation.extracted, 12); assert.equal(review.compilation.selected, 12);
     assert.ok(review.changes.length <= 8); assert.equal(query("library", { kind: "page" }).items.length, 0);
-    const draft = mutate("draft", { reviewId, version: review.version, draft: review.draft.map(item => ({ ...item, decision: "include" })) });
-    mutate("approve", { reviewId, version: draft.version, confirmation: `APPLY ${review.changes.length} CHANGES` });
+    const draft = mutate("draft", { reviewId, version: review.version, reviewHash: review.reviewHash, draft: review.draft.map(item => ({ ...item, decision: "include" })) });
+    mutate("approve", { reviewId, version: draft.version, reviewHash: draft.reviewHash, confirmation: `APPLY ${review.changes.length} CHANGES` });
     const restored = await createEngine(wasm); restored.importArchive(engine.exportArchive());
     const citations = query("library", { kind: "page" }).items.flatMap(page => {
       const originalPage = query("item", { kind: "page", itemId: page.id });
@@ -125,8 +298,8 @@ test("Wiki connections emerge from independent cited passages without publishing
   for(const [title,body] of [["Forest carbon","Forest carbon storage improves soil resilience 😀."],["Recovering soil","Soil resilience supports carbon storage in forests."],["Beverages","Carbonated drinks appear in storageware catalogs."]]){
     const source=mutate("intake",{title,fileName:"evidence.txt",original:toBase64(new TextEncoder().encode(body))});
     const review=mutate("excerpt",{sourceHash:source.id,title,start:0,end:body.length});
-    const draft=mutate("draft",{reviewId:review.id,version:1,draft:[{decision:"include",body}]});
-    mutate("approve",{reviewId:review.id,version:draft.version,confirmation:"APPLY 1 CHANGES"});
+    const draft=mutate("draft",{reviewId:review.id,version:1,reviewHash:review.reviewHash,draft:[{decision:"include",body}]});
+    mutate("approve",{reviewId:review.id,version:draft.version,reviewHash:draft.reviewHash,confirmation:"APPLY 1 CHANGES"});
   }
   const before=new Map(files),connections=query("connections");
   assert.equal(connections.edges.length,0);assert.equal(connections.suggestions.length,1);assert.deepEqual(files,before);
@@ -141,8 +314,8 @@ test("Wiki connections emerge from independent cited passages without publishing
   const page=query("item",{kind:"page",itemId:lead.a.id});
   const edit=mutate("edit-page",{itemId:page.id,revision:page.revision,body:page.body+"\n\n## Evidence"});
   const review=query("review",{reviewId:edit.id});
-  const draft=mutate("draft",{reviewId:edit.id,version:review.version,draft:review.draft.map(item=>({...item,decision:"include"}))});
-  mutate("approve",{reviewId:edit.id,version:draft.version,confirmation:"APPLY 1 CHANGES"});
+  const draft=mutate("draft",{reviewId:edit.id,version:review.version,reviewHash:review.reviewHash,draft:review.draft.map(item=>({...item,decision:"include"}))});
+  mutate("approve",{reviewId:edit.id,version:draft.version,reviewHash:draft.reviewHash,confirmation:"APPLY 1 CHANGES"});
   assert.ok(query("connections").leads[0].stale);
 });
 
@@ -159,8 +332,8 @@ test("Ask resolves short evidence references, bounds correction and preserves le
   const quote = "Delayed feedback 😀 can destabilise a system.";
   const source = mutate("intake", { title: "Feedback", fileName: "feedback.txt", original: toBase64(new TextEncoder().encode(quote)) });
   const review = mutate("excerpt", { sourceHash: source.id, title: "Feedback", start: 0, end: quote.length });
-  const draft = mutate("draft", { reviewId: review.id, version: 1, draft: [{ decision: "include", body: quote }] });
-  mutate("approve", { reviewId: review.id, version: draft.version, confirmation: "APPLY 1 CHANGES" });
+  const draft = mutate("draft", { reviewId: review.id, version: 1, reviewHash: review.reviewHash, draft: [{ decision: "include", body: quote }] });
+  mutate("approve", { reviewId: review.id, version: draft.version, reviewHash: draft.reviewHash, confirmation: "APPLY 1 CHANGES" });
   const page = engine.command({ op: "library", kind: "page" }).result.items[0];
   const detail = engine.command({ op: "item", kind: "page", itemId: page.id }).result;
   const reply = (claim = quote, citation = {}) => JSON.stringify({ text: quote, citations: [{ pageId: page.id, pageHash: detail.revision, claim, quote, ...citation }] });
@@ -225,8 +398,8 @@ test("Ask resolves short evidence references, bounds correction and preserves le
   assert.equal(engine.command({ op: "review", reviewId: brief.id }).result.kind, "brief");
   const fromFinding = mutate("brief-from-finding", { answerId: finding.id, title: "Restored format brief" });
   assert.equal(engine.command({ op: "review", reviewId: fromFinding.id }).result.kind, "brief", "Canonical finding citations still support the legacy brief reconstruction");
-  const briefDraft = mutate("draft", { reviewId: brief.id, version: 1, draft: [{ decision: "include", body: prose }] });
-  mutate("approve", { reviewId: brief.id, version: briefDraft.version, confirmation: "APPLY 1 CHANGES" });
+  const briefDraft = mutate("draft", { reviewId: brief.id, version: 1, reviewHash: brief.reviewHash, draft: [{ decision: "include", body: prose }] });
+  mutate("approve", { reviewId: brief.id, version: briefDraft.version, reviewHash: briefDraft.reviewHash, confirmation: "APPLY 1 CHANGES" });
   const restored = await createEngine(await wasmReady()); restored.importArchive(engine.exportArchive());
   const saved = restored.command({ op: "item", kind: "answer", itemId: finding.id }).result;
   assert.equal(saved.requestHash, finding.requestHash);
@@ -265,11 +438,11 @@ assert.throws(() => query("excerpt", command("excerpt", { sourceHash: source.id,
 const quote = "Research 😀 matters.";
 const review = mutate("excerpt", { sourceHash: source.id, title: "Research knowledge", start: 0, end: quote.length });
 let saved = query("review", { reviewId: review.id });
-assert.throws(() => mutate("approve", { reviewId: review.id, version: 1, confirmation: "APPLY 1 CHANGES" }), /choices|publishing/);
-saved = mutate("draft", { reviewId: review.id, version: saved.version, draft: [{ decision: "include", body: quote }] });
-assert.throws(() => mutate("draft", { reviewId: review.id, version: 1, draft: saved.draft }), /changed/);
-assert.throws(() => mutate("approve", { reviewId: review.id, version: saved.version, confirmation: "APPLY 2 CHANGES" }), /exact/);
-const publication = mutate("approve", { reviewId: review.id, version: saved.version, confirmation: "APPLY 1 CHANGES" });
+assert.throws(() => mutate("approve", { reviewId: review.id, version: 1, reviewHash: review.reviewHash, confirmation: "APPLY 1 CHANGES" }), /choices|publishing/);
+saved = mutate("draft", { reviewId: review.id, version: saved.version, reviewHash: saved.reviewHash, draft: [{ decision: "include", body: quote }] });
+assert.throws(() => mutate("draft", { reviewId: review.id, version: 1, reviewHash: review.reviewHash, draft: [{ decision: "include", body: quote }] }), /changed/);
+assert.throws(() => mutate("approve", { reviewId: review.id, version: saved.version, reviewHash: saved.reviewHash, confirmation: "APPLY 2 CHANGES" }), /exact/);
+const publication = mutate("approve", { reviewId: review.id, version: saved.version, reviewHash: saved.reviewHash, confirmation: "APPLY 1 CHANGES" });
 assert.equal(query("status").pending, 0);
 const wiki = query("library", { kind: "page" }).items[0]; assert.equal(wiki.title, "Research knowledge");
 const page = query("item", { kind: "page", itemId: wiki.id }); assert.equal(page.citations[0].quote, quote);
@@ -325,17 +498,17 @@ const corruptHistory = new Map(files); corruptHistory.set(`history/${publication
 assert.throws(() => restarted.load(corruptHistory, revision), /history/);
 const edit = mutate("edit-page", { itemId: wiki.id, revision: page.revision, body: quote + "\n\nA personal observation." });
 let editReview = query("review", { reviewId: edit.id });
-editReview = mutate("draft", { reviewId: edit.id, version: editReview.version, draft: [{ decision: "include", body: quote + "\n\nA personal observation." }] });
-const edited = mutate("approve", { reviewId: edit.id, version: editReview.version, confirmation: "APPLY 1 CHANGES" });
+editReview = mutate("draft", { reviewId: edit.id, version: editReview.version, reviewHash: editReview.reviewHash, draft: [{ decision: "include", body: quote + "\n\nA personal observation." }] });
+const edited = mutate("approve", { reviewId: edit.id, version: editReview.version, reviewHash: editReview.reviewHash, confirmation: "APPLY 1 CHANGES" });
 assert.throws(() => mutate("save-answer", { ...answerCommand, ...profile, op: "save-answer", id: crypto.randomUUID(), taskId: crypto.randomUUID() }), /changed/);
 assert.throws(() => mutate("brief-from-finding", { answerId: finding.id, title: "Stale brief" }), /changed/);
 const briefReview = query("review", { reviewId: savedBrief.id });
-const selectedBrief = mutate("draft", { reviewId: savedBrief.id, version: briefReview.version, draft: briefReview.draft.map(item => ({ ...item, decision: "include" })) });
-assert.throws(() => mutate("approve", { reviewId: savedBrief.id, version: selectedBrief.version, confirmation: "APPLY 1 CHANGES" }), /cited page changed/);
+const selectedBrief = mutate("draft", { reviewId: savedBrief.id, version: briefReview.version, reviewHash: briefReview.reviewHash, draft: briefReview.draft.map(item => ({ ...item, decision: "include" })) });
+assert.throws(() => mutate("approve", { reviewId: savedBrief.id, version: selectedBrief.version, reviewHash: selectedBrief.reviewHash, confirmation: "APPLY 1 CHANGES" }), /cited page changed/);
 assert.throws(() => mutate("undo", { operationId: publication.operationId, confirmation: "UNDO 1 OPERATION" }), /conflict/);
 mutate("undo", { operationId: edited.operationId, confirmation: "UNDO 1 OPERATION" }); assert.equal(query("item", { kind: "page", itemId: wiki.id }).body, quote);
 assert.throws(() => mutate("undo", { operationId: edited.operationId, confirmation: "UNDO 1 OPERATION" }), /conflict/);
-const briefPublication = mutate("approve", { reviewId: savedBrief.id, version: selectedBrief.version, confirmation: "APPLY 1 CHANGES" });
+const briefPublication = mutate("approve", { reviewId: savedBrief.id, version: selectedBrief.version, reviewHash: selectedBrief.reviewHash, confirmation: "APPLY 1 CHANGES" });
 const briefPage = query("library", { kind: "page" }).items.find(item => item.title === "Saved research brief"); assert.ok(briefPage);
 assert.equal(query("item", { kind: "page", itemId: briefPage.id }).citations[0].sourceHash, source.id);
 mutate("undo", { operationId: briefPublication.operationId, confirmation: "UNDO 1 OPERATION" });
@@ -352,6 +525,9 @@ const chat = JSON.parse(calls.find(item => item.path === "/api/chat").options.bo
 const oldServer = async () => new Response('{"version":"0.12.5"}'); await assert.rejects(check(profile, undefined, oldServer), /0.12.6/);
 const changed = async (url, options) => new URL(url).pathname === "/api/tags" ? new Response(JSON.stringify({ models: [{ name: profile.model, digest: "b".repeat(64), size: 1 }] })) : mock(url, options);
 await assert.rejects(generate(profile, prepared.request, undefined, changed), /changed/);
+const beforeGuard = calls.length;
+await assert.rejects(generate(profile, prepared.request, undefined, mock, async () => { throw Error("Library replaced"); }), /Library replaced/);
+assert.deepEqual(calls.slice(beforeGuard).map(call => call.path), ["/api/version", "/api/tags", "/api/show"]);
 
 });
 
@@ -381,8 +557,8 @@ test("Wasm caption originals, precise cue citations, separate attributions and t
   assert.throws(()=>engine.command({...query,start:7,end:8}),/passage/);
   assert.throws(()=>engine.command({...query,vaultId:crypto.randomUUID()}),/library changed/);
   const review=mutate("excerpt",{sourceHash:saved.id,title:"Timed knowledge",start:0,end:20});
-  const draft=mutate("draft",{reviewId:review.id,version:1,draft:[{decision:"include",body:preview.body}]});
-  mutate("approve",{reviewId:review.id,version:draft.version,confirmation:"APPLY 1 CHANGES"});
+  const draft=mutate("draft",{reviewId:review.id,version:1,reviewHash:review.reviewHash,draft:[{decision:"include",body:preview.body}]});
+  mutate("approve",{reviewId:review.id,version:draft.version,reviewHash:draft.reviewHash,confirmation:"APPLY 1 CHANGES"});
   const page=engine.command({op:"library",kind:"page"}).result.items[0];
   assert.equal(engine.command({op:"item",kind:"page",itemId:page.id}).result.citations[0].quote,preview.body);
   mutate("intake",{...input,language:"fr"});assert.equal(item().transcripts.length,2);
@@ -406,10 +582,10 @@ test("Wasm caption originals, precise cue citations, separate attributions and t
 function fixture() {
   const sent = [], timers = new Set(); let paused, failed;
   const client = createRequests({ postMessage: value => sent.push(value) }, {
-    onUncertain: value => { paused = value; }, onFailure: value => { failed = value; },
+    onUncertain: entries => { paused = entries; }, onFailure: value => { failed = value; },
     schedule: callback => { timers.add(callback); return callback; }, unschedule: callback => timers.delete(callback),
   });
-  return { client, sent, timers, paused: () => paused, failed: () => failed };
+  return { client, sent, timers, paused: (index = 0) => paused[index], failed: () => failed };
 }
 test("outcome timeout rejects the original uncertain save and every pending read", async () => {
   const f = fixture(), save = f.client.send({ op: "excerpt", id: "original-save" });
@@ -429,10 +605,68 @@ test("saved receipt resumes the original continuation exactly once", async () =>
   const save = f.client.send(command).then(result => { completions++; return result; });
   f.client.receive({ requestId: f.sent[0].requestId, code: "UNCERTAIN", error: "Cannot check", operationId: "stable" });
   assert.equal(completions, 0); assert.equal(f.paused().command, command);
-  f.paused().request.resolve({ id: "saved-review" });
-  f.paused().request.resolve({ id: "duplicate" });
+  const original = f.paused();
+  original.request.resolve({ id: "saved-review" });
+  original.request.resolve({ id: "duplicate" });
   assert.deepEqual(await save, { id: "saved-review" }); assert.equal(completions, 1); assert.equal(f.sent.length, 1);
   f.client.terminal(Error("Later failure")); assert.equal(completions, 1);
+});
+test("uncertain operations recover in order, including duplicate waiters and late replies", async () => {
+  const f = fixture(), completed = [];
+  const saves = ["one", "two", "one"].map(id => f.client.send({ op: "draft", id }).then(value => {
+    completed.push(id); return value;
+  }));
+  for (const { requestId, command } of f.sent)
+    f.client.receive({ requestId, code: "UNCERTAIN", operationId: command.id });
+  const first = f.paused();
+  assert.equal(first.operationId, "one");
+  await assert.rejects(f.client.send({ op: "draft", id: "three" }), /previous save/);
+  first.request.resolve("first receipt");
+  const second = f.paused();
+  assert.equal(second.operationId, "two");
+  first.request.resolve("late");
+  await assert.rejects(f.client.send({ op: "restore" }), /previous save/);
+  await assert.rejects(f.client.send({ op: "compile" }), /previous save/);
+  assert.deepEqual(completed, ["one", "one"]);
+  const lookup = f.client.send({ op: "outcome", operationId: "two" });
+  f.client.receive({ requestId: f.sent[3].requestId, result: { saved: true, result: "second receipt" } });
+  second.request.resolve((await lookup).result);
+  assert.deepEqual(await Promise.all(saves), ["first receipt", "second receipt", "first receipt"]);
+  const next = f.client.send({ op: "draft", id: "three" });
+  f.client.receive({ requestId: f.sent[4].requestId, result: "new" });
+  assert.equal(await next, "new"); assert.equal(f.timers.size, 0);
+});
+test("missing receipt allows independent recovery and explicit read-only exit", async () => {
+  const f = fixture();
+  const first = f.client.send({ op: "intake", id: "one", title: "Keep me" });
+  const second = f.client.send({ op: "draft", id: "two" });
+  const duplicate = f.client.send({ op: "intake", id: "one", title: "Keep me" });
+  for (const { requestId, command } of f.sent)
+    f.client.receive({ requestId, code: "UNCERTAIN", operationId: command.id });
+  const missing = f.paused(), other = f.paused(1);
+  const lookup = f.client.send({ op: "outcome", operationId: missing.operationId });
+  f.client.receive({ requestId: f.sent[3].requestId, error: "No receipt is available" });
+  await assert.rejects(lookup, /No receipt/);
+  other.request.resolve("confirmed");
+  assert.equal(await second, "confirmed"); assert.equal(f.paused().command.title, "Keep me");
+  await assert.rejects(f.client.send({ op: "draft", id: "fresh" }), /previous save/);
+  const stopped = [first, duplicate].map(promise => assert.rejects(promise, /outcome unknown/));
+  missing.request.stop(); missing.request.resolve("late"); await Promise.all(stopped);
+  assert.ok(f.client.readOnly);
+  for (const command of [{ op: "draft", id: "fresh" }, { op: "restore" }, { op: "compile" }, { op: "brief" }])
+    await assert.rejects(f.client.send(command), /reload/);
+  const read = f.client.send({ op: "library" });
+  assert.equal(f.sent.length, 5);
+  f.client.receive({ requestId: f.sent[4].requestId, result: "available" });
+  assert.equal(await read, "available");
+});
+test("terminal failure rejects every queued recovery", async () => {
+  const f = fixture();
+  const rejected = ["one", "two"].map(id => assert.rejects(f.client.send({ op: "draft", id }), /offline/));
+  for (const { requestId, command } of f.sent)
+    f.client.receive({ requestId, code: "UNCERTAIN", operationId: command.id });
+  f.client.terminal(Error("offline")); f.paused().request.resolve("late");
+  await Promise.all(rejected); assert.equal(f.timers.size, 0);
 });
 test("progress and late replies cannot settle a different request", async () => {
   const f = fixture(), stages = [], first = f.client.send({ op: "ask" }, value => stages.push(value.stage));
@@ -456,6 +690,26 @@ test("real IndexedDB commits are atomic, revision-checked and receipt-idempotent
     assert.equal(snapshot.revision,1);assert.equal(snapshot.files.get("synthetic"),"dGVzdA==");
     await assert.rejects(second.commit({...plan,id:crypto.randomUUID(),baseRevision:1,writes:[{path:"synthetic",before:"wrong",after:"other"}]},"conflict"),/changed/);
     assert.deepEqual(await first.snapshot(),snapshot);
+    let checks = 0;
+    await assert.rejects(first.commit({ ...plan, id: "expired", baseRevision: 1,
+      writes: [{ path: "synthetic", before: "dGVzdA==", after: "bmV3" }] }, "expired", () => {
+      if (++checks === 2) throw Error("Synthetic deadline");
+    }), /deadline/);
+    assert.deepEqual(await first.snapshot(), snapshot);
+    assert.equal(await second.receipt("expired"), undefined);
+    // Descending keys make lexicographic eviction delete the newest receipts.
+    for (let revision = 1; revision <= 257; revision++) {
+      const id = String(1000 - revision);
+      await second.commit({ ...plan, baseRevision: revision, id,
+        writes: [{ path: "synthetic", before: "dGVzdA==", after: "dGVzdA==" }] }, id);
+    }
+    assert.equal(await first.receipt(plan.id), undefined);
+    assert.equal(await first.receipt("999"), undefined);
+    assert.equal((await first.receipt("998")).revision, 3);
+    assert.equal((await first.receipt("744")).revision, 257);
+    assert.equal((await first.receipt("743")).revision, 258);
+    await first.replace(snapshot.files, 258);
+    assert.equal(await second.receipt("743"), undefined);
   } finally {
     first.close();second.close();
     await new Promise((resolve,reject)=>{const request=indexedDB.deleteDatabase(name);request.onsuccess=resolve;request.onerror=()=>reject(request.error);});
@@ -613,7 +867,7 @@ test("rendered autosave compares a conflicting saved draft without losing local 
     const snapshot=await store.snapshot(),engine=await createEngine(await wasmReady());engine.load(snapshot.files,snapshot.revision);
     const review=engine.command({op:"review",reviewId}).result,vaultId=engine.command({op:"status"}).result.id;
     const remote="Independent evidence supports careful review.\n\n## Other editor";
-    const command={op:"draft",id:crypto.randomUUID(),now:"2026-12-09T12:00:00.000Z",vaultId,reviewId,version:review.version,draft:[{...review.draft[0],decision:"include",body:remote}]};
+    const command={op:"draft",id:crypto.randomUUID(),now:"2026-12-09T12:00:00.000Z",vaultId,reviewId,version:review.version,reviewHash:review.reviewHash,draft:[{...review.draft[0],decision:"include",body:remote,citations:[]}]};
     const output=engine.command(command);await store.commit(output,"synthetic other editor");
     const local="Independent evidence supports careful review.\n\n## My retained edit";fill("Page text",local);
     await waitFor(()=>app().querySelector("main [role=status]")?.textContent.startsWith("Draft not saved:"));
@@ -622,6 +876,10 @@ test("rendered autosave compares a conflicting saved draft without losing local 
     const fields=[...app().querySelectorAll("dialog label")];
     assert.equal(fields.find(node=>node.textContent==="Your unsaved text").control.value,local);
     assert.equal(fields.find(node=>node.textContent==="Saved text").control.value,remote);
+    const evidence = app().querySelectorAll("dialog [data-review-evidence]");
+    assert.ok(evidence[0].querySelector("blockquote"));
+    assert.ok(evidence[1].textContent.includes("All original citations removed"));
+    assert.equal(evidence[1].querySelector("blockquote"), null);
     const compare=[...app().querySelectorAll("button")].find(node=>node.textContent==="Compare saved draft");
     app().getElementById("close-dialog").click();assertFocus(compare,"Comparison cancel returns to its opener");
     app().getElementById("dialog").dispatchEvent(new frame.contentWindow.Event("close"));assertFocus(compare,"Late close after comparison cancel");
@@ -635,12 +893,16 @@ test("rendered autosave compares a conflicting saved draft without losing local 
     app().getElementById("dialog").dispatchEvent(new frame.contentWindow.Event("close"));assertFocus(editor,"Late close after conflict replacement");
     const current=engine.command({op:"review",reviewId}).result;
     const remoteAgain=remote+"\n\n## Saved again";
-    const change=engine.command({...command,id:crypto.randomUUID(),version:current.version,draft:[{...current.draft[0],decision:"include",body:remoteAgain}]});
+    const remapped = { ...current.changes[0].page.citations[0], claim: "Other editor" };
+    const change=engine.command({...command,id:crypto.randomUUID(),version:current.version,reviewHash:current.reviewHash,draft:[{...current.draft[0],decision:"include",body:remoteAgain,citations:[remapped]}]});
     await store.commit(change,"synthetic newer edit");
     fill("Page text",local+"\n\n## Local again");
     await waitFor(()=>app().querySelector("main [role=status]")?.textContent.startsWith("Draft not saved:"));
     click("Compare saved draft");await waitFor(()=>app().querySelector("dialog[open]")&&app().getElementById("dialog-title").textContent==="Compare draft versions");
+    assert.equal(app().querySelectorAll("dialog [data-review-evidence]")[1].querySelector("p").textContent,remapped.claim);
     click("Use saved draft");await waitFor(()=>!app().querySelector("dialog[open]")&&editor.value===remoteAgain);
+    assert.equal(app().querySelector("main [data-review-evidence] p").textContent,remapped.claim);
+    assert.equal(app().querySelector("main [data-review-evidence] blockquote").textContent,remapped.quote);
     assertFocus(editor,"Using the saved version returns to the review editor");
     app().getElementById("dialog").dispatchEvent(new frame.contentWindow.Event("close"));assertFocus(editor,"Late close after saved draft adoption");
   } finally{store.close();}
@@ -685,8 +947,8 @@ test("rendered possible Wiki connections keep and remove without changing map ge
     for(const [title,text] of [["Forest management","Forest carbon storage improves soil resilience."],["Restoring soils","Soil resilience supports carbon storage in forests."]]){
       const source=await mutate("intake",{title,fileName:"proof.txt",original:toBase64(new TextEncoder().encode(text))});
       const review=await mutate("excerpt",{sourceHash:source.id,title,start:0,end:text.length});
-      const draft=await mutate("draft",{reviewId:review.id,version:1,draft:[{decision:"include",body:text}]});
-      await mutate("approve",{reviewId:review.id,version:draft.version,confirmation:"APPLY 1 CHANGES"});
+      const draft=await mutate("draft",{reviewId:review.id,version:1,reviewHash:review.reviewHash,draft:[{decision:"include",body:text}]});
+      await mutate("approve",{reviewId:review.id,version:draft.version,reviewHash:draft.reviewHash,confirmation:"APPLY 1 CHANGES"});
     }
     frame.contentWindow.__connectionsReload=true;frame.contentWindow.location.hash="#connections";frame.contentWindow.location.reload();
     await waitFor(()=>!frame.contentWindow.__connectionsReload&&app()?.querySelector("h1")?.textContent==="Connections"&&app().querySelector("line[data-connection=possible_connection]"));
@@ -765,6 +1027,84 @@ test("real module worker accepts immediate boot and library messages", async () 
   } finally {worker.terminate();}
 });
 
+test("two workers back up durable data and promote the restored preview without a post-commit read", async () => {
+  const name = "sourcegrove-restore-" + crypto.randomUUID();
+  const base = new URL("../", import.meta.url).href;
+  const source = await (await fetch(new URL("worker.js", base))).text();
+  const adapted = source.replace('import { openStore } from "./storage.js";', `
+    import { openStore as fixtureOpenStore } from "./storage.js";
+    async function openStore() {
+      const db = await fixtureOpenStore(indexedDB, ${JSON.stringify(name)});
+      const replace = db.replace;
+      db.replace = async (...args) => {
+        const revision = await replace(...args);
+        db.snapshot = async () => { throw Error("Injected post-commit read failure"); };
+        return revision;
+      };
+      return db;
+    }`).replaceAll('"./', '"' + base);
+  assert.ok(adapted.includes("fixtureOpenStore"), "Worker must use disposable storage");
+  const url = URL.createObjectURL(new Blob([adapted], { type: "text/javascript" })), workers = [];
+  const connect = () => {
+    const worker = new Worker(url, { type: "module" }); workers.push(worker);
+    const client = createRequests(worker, { timeout: () => 20000 });
+    worker.onmessage = ({ data }) => client.receive(data);
+    worker.onerror = () => client.terminal(Error("Backup fixture failed"));
+    return client.send;
+  };
+  try {
+    const a = connect(), { id: vaultId } = await a({ op: "boot" });
+    const b = connect(); await b({ op: "boot" });
+    const add = (send, vaultId, title) => send({ op: "intake", vaultId, id: crypto.randomUUID(),
+      now: "2026-12-11T12:00:00Z", title, fileName: "test.txt", original: toBase64(new TextEncoder().encode(title)) });
+    const backup = () => a({ op: "backup", vaultId });
+    const inspect = data => a({ op: "inspect-backup", vaultId, data });
+    const restore = token => a({ op: "restore", vaultId, token, confirmation: "REPLACE THIS LIBRARY" });
+    const initial = await backup(), cancelled = await inspect(initial.data);
+    const discard = token => a({ op: "discard-backup", token });
+    assert.equal(await discard(cancelled.token), true);
+    await assert.rejects(restore(cancelled.token), /Inspect/);
+    const stale = await inspect(initial.data);
+    assert.equal(await discard(cancelled.token), false);
+    await add(b, vaultId, "From another tab");
+    assert.ok((await add(b, vaultId, "From another tab")).reused);
+    const wasm = await wasmReady(), copy = await createEngine(wasm);
+    assert.equal(copy.importArchive((await backup()).data).items[0].title, "From another tab");
+    await assert.rejects(restore(stale.token), /changed/);
+    const video = { vaultId, inputUrl: "https://youtu.be/dQw4w9WgXcQ", language: "en" };
+    const captured = await b({ ...video, op: "youtube-capture", id: crypto.randomUUID(), now: "2026-12-20T12:00:00Z",
+      fileName: "dQw4w9WgXcQ.en.vtt", original: toBase64(new TextEncoder().encode("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nCaptions\n")),
+      metadata: JSON.stringify({ id: "dQw4w9WgXcQ", title: "Synthetic", requested_subtitles: { en: { ext: "vtt" } }, subtitles: { en: [{ ext: "vtt", url: "https://captions.example/en" }] } }) });
+    const cached = () => b({ ...video, op: "youtube-cache" });
+    assert.equal((await cached()).id, captured.id);
+    await a({ op: "reload" });
+    const current = await restore((await inspect(initial.data)).token);
+    assert.equal(current.id, vaultId);
+    assert.equal(current.total, 0);
+    await assert.rejects(add(b, vaultId, "From another tab"), /Another tab/);
+    await assert.rejects(cached(), /Another tab/);
+    const replacement = await createEngine(wasm), other = crypto.randomUUID(), id = crypto.randomUUID();
+    replacement.command({ op: "init", vaultId: other, id, now: "2026-12-11T12:00:00Z", title: "Replacement" });
+    replacement.command({ op: "commit", id, revision: 1 });
+    const preview = await inspect(replacement.exportArchive());
+    const restored = await restore(preview.token);
+    assert.equal(await discard(preview.token), false);
+    assert.equal(restored.id, other); assert.equal(restored.revision, current.revision + 1);
+    assert.deepEqual(await a({ op: "library" }), restored);
+    await assert.rejects(restore(preview.token), /Inspect/);
+    await assert.rejects(b({ op: "backup", vaultId }), /library changed/);
+    await assert.rejects(add(b, vaultId, "From another tab"), /Another tab/);
+    await assert.rejects(cached(), /Another tab/);
+    await assert.rejects(b({ op: "outcome", operationId: crypto.randomUUID() }), /No receipt/);
+    await add(a, other, "After restore");
+    assert.equal((await b({ op: "reload" })).total, 1);
+  } finally {
+    for (const worker of workers) worker.terminate();
+    URL.revokeObjectURL(url);
+    await new Promise((resolve, reject) => { const request = indexedDB.deleteDatabase(name); request.onsuccess = resolve; request.onerror = () => reject(request.error); });
+  }
+});
+
 test("module worker bounds Ask correction, rejects transport and JSON retries, and cancels without saving", async () => {
   // Adapt only the storage name and imports. Exercise the production worker,
   // provider, Wasm and real IndexedDB with network-denying synthetic transport.
@@ -773,18 +1113,37 @@ test("module worker bounds Ask correction, rejects transport and JSON retries, a
   const source = await (await fetch(new URL("worker.js", base))).text();
   const adapted = source.replace('import { openStore } from "./storage.js";', `import { openStore as fixtureOpenStore } from "./storage.js";\nconst openStore = () => fixtureOpenStore(indexedDB, ${JSON.stringify(dbName)});`).replaceAll('"./', '"' + base);
   const fixture = `
-    let mode = "good", calls = 0, prompts = [];
+    let mode = "good", calls = 0, prompts = [], expire, releaseReply, preflights = 0;
+    const realTimer = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (ms === 600000) expire = fn;
+      return realTimer(fn, ms, ...args);
+    };
     const assetFetch = globalThis.fetch;
     globalThis.fetch = async (address, options) => {
       const url = new URL(address);
       if (url.href === ${JSON.stringify(new URL("sourcegrove.wasm", base).href)}) return assetFetch(address, options);
       if (url.origin !== "http://127.0.0.1:11434") throw Error("Synthetic fixture denied network");
+      if (mode === "replace-preflight" && url.pathname === "/api/show" && ++preflights === 2) {
+        self.postMessage({fixturePaused:true});
+        await new Promise(resolve => { releaseReply = resolve; });
+      }
+      if (mode === "preflight-timeout" || mode === "chat-timeout" && url.pathname === "/api/chat") {
+        return new Promise((resolve, reject) => {
+          options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true });
+          expire();
+        });
+      }
       let value;
       if (url.pathname === "/api/version") value = {version:"0.12.6"};
       else if (url.pathname === "/api/tags") value = {models:[{name:"synthetic:local",digest:"a".repeat(64),size:1}]};
       else if (url.pathname === "/api/show") value = {capabilities:["completion"],model_info:{"general.architecture":"fixture","fixture.context_length":32768}};
       else if (url.pathname === "/api/chat") {
         calls++; const request = JSON.parse(options.body); prompts.push(request.messages);
+        if (["replace-answer","replace-correction"].includes(mode) && calls === 1) {
+          self.postMessage({fixturePaused:true});
+          await new Promise(resolve => { releaseReply = resolve; });
+        }
         if (mode === "transport") throw TypeError("Synthetic connection failure");
         if (mode === "cancel" && calls === 2) {
           self.postMessage({fixtureWaiting:true});
@@ -795,7 +1154,7 @@ test("module worker bounds Ask correction, rejects transport and JSON retries, a
         }
         const evidence = JSON.parse(request.messages[1].content).evidence[0], quote = evidence.text;
         const paragraph = {text:mode === "paraphrase" ? "Feedback can destabilise systems 😀." : quote,evidenceIds:[evidence.id]};
-        if ((calls === 1 || mode === "twice") && !["direct","paraphrase"].includes(mode)) paragraph.evidenceIds = ["E999"];
+        if ((calls === 1 || mode === "twice") && !["direct","paraphrase","replace-answer"].includes(mode)) paragraph.evidenceIds = ["E999"];
         if (mode === "schema") paragraph.unexpected = true;
         let answer = {paragraphs:[paragraph]};
         if ((mode === "legacy" && calls === 1) || mode === "legacy-twice" || (mode === "mixed" && calls === 2)) {
@@ -812,13 +1171,16 @@ test("module worker bounds Ask correction, rejects transport and JSON retries, a
     self.onmessage = event => {
       const {requestId,command} = event.data;
       if(command.op === "fixture-mode") {mode=command.mode;calls=0;prompts=[];self.postMessage({requestId,result:true});}
+      else if(command.op === "fixture-release") {releaseReply();self.postMessage({requestId,result:true});}
       else if(command.op === "fixture-stats") self.postMessage({requestId,result:{calls,prompts}});
       else productionMessage(event);
     };
   `;
   const blob = URL.createObjectURL(new Blob([fixture, adapted, controls], { type: "text/javascript" }));
   const worker = new Worker(blob, { type: "module" }), pending = new Map(); let sequence = 0, cancelWaiting = false;
+  let paused = false;
   worker.onmessage = ({ data }) => {
+    if (data.fixturePaused) { paused = true; return; }
     if (data.fixtureWaiting && cancelWaiting) { worker.postMessage({ command: { op: "cancel" } }); return; }
     const request = pending.get(data.requestId); if (!request || data.progress) return;
     clearTimeout(request.timer); pending.delete(data.requestId);
@@ -836,8 +1198,8 @@ test("module worker bounds Ask correction, rejects transport and JSON retries, a
     const quote = "Delayed feedback 😀 can destabilise a system.";
     const source = await mutate("intake", { title: "Feedback", fileName: "feedback.txt", original: toBase64(new TextEncoder().encode(quote)) });
     const review = await mutate("excerpt", { sourceHash: source.id, title: "Feedback", start: 0, end: quote.length });
-    const draft = await mutate("draft", { reviewId: review.id, version: 1, draft: [{ decision: "include", body: quote }] });
-    await mutate("approve", { reviewId: review.id, version: draft.version, confirmation: "APPLY 1 CHANGES" });
+    const draft = await mutate("draft", { reviewId: review.id, version: 1, reviewHash: review.reviewHash, draft: [{ decision: "include", body: quote }] });
+    await mutate("approve", { reviewId: review.id, version: draft.version, reviewHash: draft.reviewHash, confirmation: "APPLY 1 CHANGES" });
     await send({ op: "configure", profile: { endpoint: "http://127.0.0.1:11434", model: "synthetic:local", context: 8192 } });
     const ask = () => send({ op: "ask", vaultId, question: "How does feedback affect stability?" });
     const answer = await ask(), stats = await send({ op: "fixture-stats" });
@@ -847,7 +1209,13 @@ test("module worker bounds Ask correction, rejects transport and JSON retries, a
     const finding = await send({ op: "save-finding", taskId: answer.taskId });
     const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(stats.prompts[1].map(message => message.content).join(""))))].map(byte => byte.toString(16).padStart(2, "0")).join("");
     assert.equal(finding.requestHash, digest, "Worker must retain correction identity for explicit saving");
-    const before = await send({ op: "backup" });
+    const before = await send({ op: "backup", vaultId });
+    for (const mode of ["preflight-timeout", "chat-timeout"]) {
+      await send({ op: "fixture-mode", mode });
+      await assert.rejects(ask(), /ten-minute limit/);
+      assert.equal((await send({ op: "library" })).id, vaultId);
+      assert.deepEqual(await send({ op: "backup", vaultId }), before);
+    }
     for (const mode of ["direct", "paraphrase", "legacy"]) {
       await send({ op: "fixture-mode", mode });
       const recovered = await ask(), stats = await send({ op: "fixture-stats" });
@@ -856,14 +1224,38 @@ test("module worker bounds Ask correction, rejects transport and JSON retries, a
       assert.ok(!stats.prompts[0][1].content.includes('"pageHash"') && !stats.prompts[0][1].content.includes('"pageId"'));
       assert.equal(recovered.citations[0].sourceCitations[0].quote, quote);
       if (mode === "paraphrase") assert.equal(recovered.text, "Feedback can destabilise systems 😀.");
-      assert.deepEqual(await send({ op: "backup" }), before, "A corrected answer stays unsaved until explicit Save");
+      assert.deepEqual(await send({ op: "backup", vaultId }), before, "A corrected answer stays unsaved until explicit Save");
     }
     for (const [mode, pattern, count] of [["twice", /correction.*unsuccessful/i, 2], ["legacy-twice", /correction.*unsuccessful/i, 2], ["mixed", /correction.*unsuccessful/i, 2], ["schema", /fields.*invalid/i, 1], ["transport", /Cannot reach Ollama/, 1], ["json", /structured answer/, 1], ["cancel", /Cancelled/, 2]]) {
       cancelWaiting = mode === "cancel"; await send({ op: "fixture-mode", mode });
       await assert.rejects(ask(), pattern);
       assert.equal((await send({ op: "fixture-stats" })).calls, count);
-      assert.deepEqual(await send({ op: "backup" }), before, "Failed or cancelled Ask cannot write library data");
+      assert.deepEqual(await send({ op: "backup", vaultId }), before, "Failed or cancelled Ask cannot write library data");
     }
+    const saved = await mutate("intake", { title: "After timeout", fileName: "another.txt", original: toBase64(new TextEncoder().encode("Independent save")) });
+    assert.ok((await send({ op: "library" })).items.some(item => item.id === saved.id));
+    const peer = new Worker(blob, { type: "module" });
+    const client = createRequests(peer, { timeout: () => 20000 });
+    peer.onmessage = ({ data }) => client.receive(data);
+    peer.onerror = () => client.terminal(Error("Replacement worker failed"));
+    try {
+      await client.send({ op: "boot" });
+      for (const mode of ["replace-preflight", "replace-answer", "replace-correction"]) {
+        const inspected = await client.send({ op: "inspect-backup", vaultId, data: before.data });
+        paused = false;
+        await send({ op: "fixture-mode", mode });
+        const declined = assert.rejects(ask(), /changed/);
+        await waitFor(() => paused, "Synthetic Ask reply");
+        await client.send({ op: "restore", vaultId, token: inspected.token, confirmation: "REPLACE THIS LIBRARY" });
+        await send({ op: "fixture-release" });
+        await declined;
+        await assert.rejects(ask(), /changed/);
+        assert.equal((await send({ op: "fixture-stats" })).calls, mode === "replace-preflight" ? 0 : 1);
+        await send({ op: "reload" });
+      }
+      await send({ op: "fixture-mode", mode: "direct" });
+      assert.ok((await ask()).taskId);
+    } finally { peer.terminate(); }
   } finally {
     worker.terminate(); URL.revokeObjectURL(blob);
     for (const request of pending.values()) { clearTimeout(request.timer); request.reject(Error("Fixture stopped")); }
@@ -920,8 +1312,9 @@ test("URL caption import binds Odin metadata, preserves timing, cache, reload an
     compile.responses.push({ ...output.request, reply: JSON.stringify(reply) });
   }
   assert.deepEqual(roles, ["extract", "extract", "consolidate", "integrate", "rewrite"]); assert.ok(reviewId);
-  const draft = mutate("draft", { reviewId, version: query("review", { reviewId }).version, draft: [{ decision: "include", body: claim }] });
-  mutate("approve", { reviewId, version: draft.version, confirmation: "APPLY 1 CHANGES" });
+  const currentReview = query("review", { reviewId });
+  const draft = mutate("draft", { reviewId, version: currentReview.version, reviewHash: currentReview.reviewHash, draft: [{ decision: "include", body: claim }] });
+  mutate("approve", { reviewId, version: draft.version, reviewHash: draft.reviewHash, confirmation: "APPLY 1 CHANGES" });
   const page = query("item", { kind: "page", itemId: query("library", { kind: "page" }).items[0].id });
   assert.equal(page.citations[0].quote, quote); assert.equal(page.citations[0].start, 0); assert.equal(page.citations[0].end, quote.length);
   const transcriptId = query("item", { kind: "source", itemId: saved.id }).transcripts[0].id;
@@ -952,6 +1345,10 @@ test("URL batches preserve partial completion, explicit retry and cancel after d
   let attempts = 0;
   result = await importVideos(pending, { signal: new AbortController().signal, cached: async () => null, capture: async () => { attempts++; throw Object.assign(Error("Importer stopped"), { code: "IMPORTER_STOPPED" }); }, save: async () => {} });
   assert.equal(attempts, 1); assert.deepEqual(result, { saved: 0, failed: 1, remaining: 1 });
+  attempts = 0;
+  await importVideos(pending, { signal: new AbortController().signal, cached: async () => null, capture: async () => attempts++,
+    save: async () => { throw Object.assign(Error("Unknown"), { code: "UNRESOLVED" }); } });
+  assert.equal(attempts, 1); assert.equal(pending[0].status, "Save unknown");
 });
 
 test("local transport refuses remote origins and cancels only its owned retrieval", async () => {
@@ -1117,12 +1514,28 @@ test("rendered Include all preserves edits across pending saves and reload, with
     }
     assert.ok(reviewId, "Synthetic multi-change review must be created");
     const review = engine.command({ op: "review", reviewId }).result;
-    await commit(command("draft", { reviewId, version: review.version, draft: review.draft.map((item, index) => ({ ...item, decision: ["pending", "exclude", "include"][index] })) }));
+    const draft = review.draft.map((item, index) => ({ ...item, decision: ["pending", "exclude", "include"][index] }));
+    draft[0].citations = [{ ...review.changes[0].page.citations[0], claim: "First finding" }];
+    draft[2].citations = [];
+    await commit(command("draft", { reviewId, version: review.version, reviewHash: review.reviewHash, draft }));
+    const restored = await createEngine(await wasmReady());
+    restored.importArchive(engine.exportArchive());
+    await store.replace(restored.files(), (await store.snapshot()).revision);
     const before = await store.snapshot();
     frame.contentWindow.location.hash = `#review/${reviewId}`; frame.contentWindow.__bulkReload = true; frame.contentWindow.location.reload();
     const choices = () => [...app().querySelectorAll("label")].filter(node => node.textContent === "Include this change").map(node => node.control);
     const editors = () => [...app().querySelectorAll("label")].filter(node => node.textContent === "Page text").map(node => node.control);
     await waitFor(() => !frame.contentWindow.__bulkReload && app()?.getElementById("content")?.dataset.startup === "ready" && choices().length === 3, "Open three-change review");
+    function checkEvidence() {
+      const groups = app().querySelectorAll("main [data-review-evidence]");
+      assert.equal(groups[0].querySelector("p").textContent, "First finding");
+      assert.equal(groups[0].querySelector("blockquote").textContent, quotes[0]);
+      assert.ok(groups[0].querySelector("a").hash.includes(source.id));
+      assert.equal(groups[1].querySelector("blockquote").textContent, quotes[1]);
+      assert.ok(groups[2].textContent.includes("All original citations removed"));
+      assert.equal(groups[2].querySelector("a"), null);
+    }
+    checkEvidence();
     assert.deepEqual(choices().map(node => node.value), ["pending", "exclude", "include"]);
     const all = [...app().querySelectorAll("button")].find(node => node.textContent === "Include all"); assert.ok(all);
     assert.equal(app().getElementById(all.getAttribute("aria-describedby")).getAttribute("role"), "status");
@@ -1170,8 +1583,113 @@ test("rendered Include all preserves edits across pending saves and reload, with
     assert.equal(engine.command({ op: "review", reviewId }).result.status, "applied");
     frame.contentWindow.location.hash = `#review/${reviewId}`;
     await waitFor(() => choices().length === 3 && choices().every(node => node.disabled), "Open published bulk review");
+    checkEvidence();
+    const page = engine.command({ op: "library", kind: "page" }).result.items.find(item => item.title === "Bulk finding 1");
+    assert.equal(engine.command({ op: "item", kind: "page", itemId: page.id }).result.citations[0].claim, "First finding");
     assert.ok(![...app().querySelectorAll("button")].some(node => node.textContent === "Include all"));
   } finally { if (release) release(); if (prototype) prototype.postMessage = originalPost; store.close(); }
+});
+
+test("closing backup confirmation releases the inspected preview", async () => {
+  const win = frame.contentWindow, prototype = win.Worker.prototype, post = prototype.postMessage;
+  const engine = await createEngine(await wasmReady()), id = crypto.randomUUID();
+  engine.command({ op: "init", id, vaultId: crypto.randomUUID(), now: "2026-12-20T12:00:00Z" });
+  engine.command({ op: "commit", id, revision: 1 });
+  let discarded = false;
+  prototype.postMessage = function(message, ...args) {
+    if (message.command.op === "discard-backup") {
+      const receive = event => {
+        if (event.data.requestId !== message.requestId) return;
+        this.removeEventListener("message", receive);
+        discarded = event.data.result === true;
+      };
+      this.addEventListener("message", receive);
+    }
+    return post.call(this, message, ...args);
+  };
+  try {
+    click("Settings"); await waitFor(() => app().querySelector("dialog[open] input[type=file]"));
+    const transfer = new win.DataTransfer();
+    transfer.items.add(new win.File([engine.exportArchive()], "synthetic.tar"));
+    app().querySelector("dialog input[type=file]").files = transfer.files;
+    click("Inspect backup");
+    await waitFor(() => app().getElementById("dialog-title").textContent === "Restore library");
+    app().getElementById("close-dialog").click();
+    await waitFor(() => discarded && !app().querySelector("dialog[open]"), "Release inspected engine");
+  } finally { prototype.postMessage = post; }
+});
+
+test("video capture conflict with a replacement library releases the dialog and preserves input", async () => {
+  const win = frame.contentWindow, prototype = win.Worker.prototype, post = prototype.postMessage;
+  const fetcher = win.fetch, confirm = win.confirm, replacement = crypto.randomUUID();
+  const metadata = JSON.stringify({ id: "dQw4w9WgXcQ", title: "Synthetic", requested_subtitles: { en: { ext: "vtt" } },
+    subtitles: { en: [{ ext: "vtt", url: "https://captions.example/en" }] } });
+  let conflict = false;
+  win.fetch = async url => {
+    const path = new URL(url).pathname;
+    if (path === "/api/local/session") return new Response(JSON.stringify({ ok: true, result: { token: "a".repeat(64), formatVersion: 1 } }));
+    if (path === "/api/local/discover" || path === "/api/local/capture")
+      return new Response(JSON.stringify({ ok: true, result: { metadata, fileName: "dQw4w9WgXcQ.en.vtt", original: "V0VCVlRU" } }));
+    throw Error("Unexpected helper request");
+  };
+  prototype.postMessage = function(message, ...args) {
+    const { requestId, command } = message;
+    const reply = data => queueMicrotask(() => this.dispatchEvent(new win.MessageEvent("message", { data: { requestId, ...data } })));
+    if (command.op === "youtube-cache") return reply({ result: null });
+    if (command.op === "youtube-capture") { conflict = true; return reply({ error: "Another tab changed the library" }); }
+    if (command.op === "library" && conflict) return reply({ result: { id: replacement, items: [], page: 0, total: 0, pending: 0 } });
+    return post.call(this, message, ...args);
+  };
+  try {
+    click("Add source"); fill("Source text", "Keep this text");
+    app().querySelector("dialog details").open = true;
+    fill("YouTube URL", "https://youtu.be/dQw4w9WgXcQ"); fill("Caption language", "en");
+    click("Find transcripts");
+    const control = title => [...app().querySelectorAll("dialog button")].find(node => node.textContent === title);
+    await waitFor(() => control("Import captions from 1 video") && !control("Import captions from 1 video").disabled);
+    click("Import captions from 1 video");
+    await waitFor(() => conflict && app().querySelector("[aria-label='Video import progress']").textContent.includes("library changed"));
+    const input = app().querySelector("dialog textarea");
+    assert.equal(input.value, "Keep this text"); assert.ok(!input.disabled);
+    assert.ok(control("Find transcripts").disabled && control("Retry 1 failed").disabled);
+    assertFocus(app().getElementById("close-dialog"), "Return to the available close control");
+    win.confirm = () => true;
+    app().getElementById("close-dialog").click();
+    assert.ok(!app().querySelector("dialog[open]"));
+  } finally { win.fetch = fetcher; win.confirm = confirm; prototype.postMessage = post; }
+  win.__afterConflict = true; win.location.reload();
+  await waitFor(() => !frame.contentWindow.__afterConflict && app()?.getElementById("content")?.dataset.startup === "ready");
+});
+
+test("rendered missing receipt releases the original form without resubmission", async () => {
+  const win = frame.contentWindow, prototype = win.Worker.prototype, post = prototype.postMessage, confirm = win.confirm;
+  let writes = 0;
+  prototype.postMessage = function(message, ...args) {
+    const { requestId, command } = message;
+    if (command.op !== "intake") return post.call(this, message, ...args);
+    writes++;
+    queueMicrotask(() => this.dispatchEvent(new win.MessageEvent("message", { data: {
+      requestId, code: "UNCERTAIN", operationId: command.id, error: "Interrupted",
+    } })));
+  };
+  try {
+    click("Add source"); fill("Title", "Unknown outcome"); fill("Source text", "Keep this text");
+    const input = app().querySelector("dialog textarea");
+    click("Add to library");
+    await waitFor(() => app().querySelector("dialog [role=alert] button"));
+    assert.ok(input.disabled);
+    click("Check whether it saved");
+    await waitFor(() => [...app().querySelectorAll("dialog button")].some(node => node.textContent === "Keep input and stop waiting" && !node.hidden));
+    click("Keep input and stop waiting");
+    await waitFor(() => !input.disabled && app().getElementById("dialog-error").textContent.includes("outcome unknown"));
+    assert.equal(input.value, "Keep this text");
+    const submit = [...app().querySelectorAll("dialog button")].find(node => node.textContent === "Add to library");
+    submit.click(); await waitFor(() => !submit.disabled);
+    assert.equal(writes, 1); assert.equal(input.value, "Keep this text");
+    win.confirm = () => true;
+    app().getElementById("close-dialog").click();
+    assert.ok(!app().querySelector("dialog[open]"));
+  } finally { prototype.postMessage = post; win.confirm = confirm; }
 });
 
 async function emptyApplicationDatabase() {

@@ -2,11 +2,12 @@ package browser_core
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem"
 import "core:slice"
 import "core:strings"
+import "core:unicode"
 import model "../model"
 import portable "../portable"
-import research "../research"
 import layout "../layout"
 
 Lead_End :: struct {
@@ -25,36 +26,89 @@ lead_object :: proc(lead: Lead) -> json.Object {
 	value := obj(); value["a"], value["b"], value["reason"] = lead_end_object(lead.a), lead_end_object(lead.b), lead.reason
 	return value
 }
-passage :: proc(source: Source, words: []string) -> Lead_End {
-	// Compare whole terms in the exact displayed window, not substrings or titles.
-	start := 0; best_score := -1; best: Lead_End
-	for line in strings.split(source.text, "\n") {
-		if len(strings.trim_space(line)) > 0 {
-			quote := research.prefix_units(line, 600); terms := hint_terms(quote); score := 0
-			for word in words { for term in terms { if word == term { score += 1; break } } }
-			if score > best_score {
-				units, _ := model.utf16_length(source.text[:start]); length, _ := model.utf16_length(quote)
-				best = {kind = "source", id = source.hash, revision = source.hash, title = source.title, source_hash = source.hash, start = units, end = units+length, quote = quote}
-				best_score = score
+Source_Window :: struct { start, end: i64, quote: string }
+Source_Index :: map[string]Source_Window
+MAX_SOURCE_WINDOWS :: 4096
+MAX_SOURCE_TERMS :: 8192
+MAX_WINDOW_UNITS :: 600
+
+// Index the first complete passage for each term. Both sides use the same
+// rule, so reversing the comparison selects the same pair of quotations.
+source_index :: proc(raw: string) -> Source_Index {
+	index := make(Source_Index)
+	seen := make(map[string]bool)
+	start := 0; units: i64
+	for start < len(raw) && len(seen) < MAX_SOURCE_WINDOWS && len(index) < MAX_SOURCE_TERMS {
+		line := raw[start:]
+		end := len(line); length: i64
+		boundary := 0; boundary_units: i64
+		for r, offset in line {
+			if r == '\n' { end = offset; break }
+			if !unicode.is_letter(r) && !unicode.is_number(r) {
+				boundary, boundary_units = offset, length
+			}
+			width: i64 = 2 if r > 0xffff else 1
+			if length + width > MAX_WINDOW_UNITS && boundary > 0 {
+				end, length = boundary, boundary_units
+				break
+			}
+			length += width
+		}
+		quote := line[:end]
+		// Skip an oversized unbroken word rather than matching a fragment.
+		if length <= MAX_WINDOW_UNITS && len(strings.trim_space(quote)) > 0 && !seen[quote] {
+			seen[quote] = true
+			for term in hint_terms(quote) {
+				if term not_in index { index[term] = {units, units+length, quote} }
+				if len(index) >= MAX_SOURCE_TERMS { break }
 			}
 		}
-		start += len(line)+1
+		start += end; units += length
+		if start < len(raw) && raw[start] == '\n' { start += 1; units += 1 }
 	}
-	return best
+	return index
 }
-endpoint :: proc(state: ^State, loaded: View, kind, id: string, words: []string = nil) -> (Lead_End, string) {
-	if kind == "source" {
-		source, error := source(state, id)
-		if error != "" { return {}, error }
-		return passage(source, words), ""
+source_end :: proc(item: Source, window: Source_Window) -> Lead_End {
+	return {kind = "source", id = item.hash, revision = item.hash, title = item.title, source_hash = item.hash,
+		start = window.start, end = window.end, quote = window.quote}
+}
+source_match :: proc(base, candidate: Source, index: Source_Index, scratch: mem.Allocator) -> (Lead, bool) {
+	caller := context.allocator
+	context.allocator = scratch
+	other := source_index(candidate.text)
+	counts := make(map[[2]i64]int)
+	best: [2]i64; score := 0; word: string
+	for term, b in other {
+		a, shared := index[term]
+		if !shared { continue }
+		key := [2]i64{a.start, b.start}
+		if base.hash > candidate.hash { key = {b.start, a.start} }
+		counts[key] += 1
+		if counts[key] > score || counts[key] == score && (key[0] < best[0] || key[0] == best[0] && key[1] < best[1]) {
+			best, score, word = key, counts[key], term
+		}
 	}
-	page, found := find_page(loaded, id)
-	if !found || len(page.node.citations) == 0 { return {}, "This page has no exact primary passage available for a new lead" }
-	citation := page.node.citations[0]
-	return {kind = "page", id = id, revision = page.node.hash, title = page.node.title, source_hash = citation.source_hash,
-		start = citation.start.(i64), end = citation.end.(i64), quote = citation.quote}, ""
+	if score == 0 { return {}, false }
+	a, b := index[word], other[word]
+	shown := make([dynamic]string)
+	for term, window in other {
+		left, found := index[term]
+		if found && left.start == a.start && window.start == b.start { append(&shown, term) }
+	}
+	slice.sort(shown[:])
+	words := strings.join(shown[:min(5, len(shown))], ", ")
+	// Quotes borrow verified source bytes. Only the reason needs to outlive scratch.
+	context.allocator = caller
+	reason := fmt.aprintf("Shared words: %s. Compare the passages to decide whether there is a useful connection.", words)
+	return Lead{source_end(base, a), source_end(candidate, b), reason, score}, true
 }
-lead_records :: proc(state: ^State) -> (json.Array, string) {
+lead_passage :: proc(loaded: View, end: json.Object) -> (string, bool) {
+	item, error := verified_source(loaded, text(end["sourceHash"]))
+	if error != "" { return "", false }
+	quote, ok := source_passage(item, number(end["start"]), number(end["end"]))
+	return quote, ok && quote == text(end["quote"])
+}
+lead_records :: proc(state: ^State, loaded: View) -> (json.Array, string) {
 	raw, found := state.files["connection-leads.json"]
 	if !found { return make(json.Array), "" }
 	root, error := object(raw)
@@ -76,9 +130,7 @@ lead_records :: proc(state: ^State) -> (json.Array, string) {
 			if shape_error := portable.review_keys(end, "kind|id|revision|title|sourceHash|start|end|quote", "lead endpoint"); shape_error != "" { return nil, shape_error }
 			if _, title_ok := portable.field(end, "title", 500); !title_ok { return nil, "A saved lead title is invalid" }
 			if text(end["kind"]) == "source" && (text(end["id"]) != text(end["sourceHash"]) || text(end["revision"]) != text(end["id"])) || text(end["kind"]) == "page" && !portable.uuid(text(end["id"])) { return nil, "A saved lead identity is invalid" }
-			source, source_error := source(state, text(end["sourceHash"]))
-			quote, quote_ok := portable.utf16_slice(source.text, number(end["start"]), number(end["end"]))
-			if source_error != "" || !quote_ok || quote != text(end["quote"]) { return nil, "A saved lead's immutable passage failed verification" }
+			if _, valid := lead_passage(loaded, end); !valid { return nil, "A saved lead's immutable passage failed verification" }
 		}
 	}
 	return items, ""
@@ -89,30 +141,28 @@ pair_key :: proc(a_kind, a, b_kind, b: string) -> string {
 }
 suggestions :: proc(state: ^State, loaded: View, command: json.Object) -> json.Object {
 	kind, id := text(command["kind"]), text(command["itemId"])
-	base, base_error := endpoint(state, loaded, kind, id)
-	if base_error != "" { return success(make(json.Array)) }
-	meaningful := hint_terms(base.quote)
-	leads, leads_error := lead_records(state)
+	leads, leads_error := lead_records(state, loaded)
 	if leads_error != "" { return failure(leads_error) }
+	if kind == "page" {
+		if _, found := find_page(loaded, id); !found { return success(make(json.Array)) }
+		return success(wiki_suggestions(state, loaded, leads, id, 3))
+	}
+	if kind != "source" { return success(make(json.Array)) }
+	base, error := verified_source(loaded, id)
+	if error != "" || len(loaded.sources) < 2 { return success(make(json.Array)) }
 	kept := make(map[string]bool)
-	if kind == "page" { return success(wiki_suggestions(state, loaded, leads, id, 3)) }
 	for value in leads {
 		lead := value.(json.Object); a, b := lead["a"].(json.Object), lead["b"].(json.Object)
 		kept[pair_key(text(a["kind"]), text(a["id"]), text(b["kind"]), text(b["id"]))] = true
 	}
+	index := source_index(base.text)
+	if len(index) == 0 { return success(make(json.Array)) }
 	candidates := make([dynamic]Lead)
+	scratch: mem.Dynamic_Arena; mem.dynamic_arena_init(&scratch); defer mem.dynamic_arena_destroy(&scratch)
 	for candidate in loaded.sources {
-		if candidate.hash == base.source_hash || kept[pair_key(kind, id, "source", candidate.hash)] { continue }
-		terms := make(map[string]bool); for term in hint_terms(candidate.text) { terms[term] = true }
-		shared := make([dynamic]string)
-		for word in meaningful { if terms[word] { append(&shared, word) } }
-		if len(shared) == 0 { continue }
-		to := passage(candidate, shared[:])
-		from, _ := endpoint(state, loaded, kind, id, shared[:])
-		proof := make(map[string]bool); for term in hint_terms(from.quote) { proof[term] = true }
-		shown := make([dynamic]string); for term in hint_terms(to.quote) { if proof[term] { append(&shown, term) } }
-		if len(shown) == 0 { continue }
-		append(&candidates, Lead{from, to, fmt.aprintf("Shared words: %s. Compare the passages to decide whether there is a useful connection.", strings.join(shown[:min(5, len(shown))], ", ")), len(shown)})
+		if candidate.hash == base.hash || kept[pair_key(kind, id, "source", candidate.hash)] { continue }
+		mem.dynamic_arena_reset(&scratch)
+		if lead, matched := source_match(base, candidate, index, mem.dynamic_arena_allocator(&scratch)); matched { append(&candidates, lead) }
 	}
 	slice.sort_by(candidates[:], proc(a, b: Lead) -> bool { return a.score > b.score || a.score == b.score && a.b.id < b.b.id })
 	result := make(json.Array)
@@ -120,21 +170,22 @@ suggestions :: proc(state: ^State, loaded: View, command: json.Object) -> json.O
 	return success(result)
 }
 keep_lead :: proc(state: ^State, loaded: View, command: json.Object) -> json.Object {
-	items, error := lead_records(state)
+	items, error := lead_records(state, loaded)
 	if error != "" { return failure(error) }
 	a, a_ok := command["a"].(json.Object); b, b_ok := command["b"].(json.Object)
 	if !a_ok || !b_ok { return failure("Choose both sides of the connection") }
 	for end in ([]json.Object{a, b}) {
 		if text(end["kind"]) != "source" && text(end["kind"]) != "page" { return failure("Choose an ordinary source or Wiki page") }
-		current, endpoint_error := endpoint(state, loaded, text(end["kind"]), text(end["id"]))
-		if endpoint_error != "" || current.revision != text(end["revision"]) { return failure("This item changed; compare its current passages before keeping the lead") }
-		source, source_error := source(state, text(end["sourceHash"]))
-		quote, quote_ok := portable.utf16_slice(source.text, number(end["start"]), number(end["end"]))
-		if source_error != "" || !quote_ok || quote != text(end["quote"]) || text(end["title"]) != current.title { return failure("The connection passage does not match its immutable source") }
-		if current.kind == "source" && current.source_hash != source.hash { return failure("The source identity changed") }
-		if current.kind == "page" {
-			page, _ := find_page(loaded, current.id); matched := false
-			for citation in page.node.citations { if citation.source_hash == source.hash && citation.quote == quote && citation.start.(i64) == number(end["start"]) && citation.end.(i64) == number(end["end"]) { matched = true } }
+		quote, valid := lead_passage(loaded, end)
+		if !valid { return failure("The connection passage does not match its immutable source") }
+		id, hash := text(end["id"]), text(end["sourceHash"])
+		if text(end["kind"]) == "source" {
+			if id != hash || text(end["revision"]) != hash || text(end["title"]) != loaded.by_hash[hash].title { return failure("The source identity changed") }
+		} else {
+			page, found := find_page(loaded, id)
+			if !found || page.node.hash != text(end["revision"]) || page.node.title != text(end["title"]) { return failure("This item changed; compare its current passages before keeping the lead") }
+			matched := false
+			for citation in page.node.citations { if citation.source_hash == hash && citation.quote == quote && citation.start.(i64) == number(end["start"]) && citation.end.(i64) == number(end["end"]) { matched = true } }
 			if !matched { return failure("The cited page does not contain this primary passage") }
 		}
 	}
@@ -152,8 +203,8 @@ keep_lead :: proc(state: ^State, loaded: View, command: json.Object) -> json.Obj
 	writes := make(json.Array); write(state, &writes, "connection-leads.json", join(encode(root), "\n"))
 	return plan(state, command, writes, lead)
 }
-remove_lead :: proc(state: ^State, command: json.Object) -> json.Object {
-	items, error := lead_records(state)
+remove_lead :: proc(state: ^State, loaded: View, command: json.Object) -> json.Object {
+	items, error := lead_records(state, loaded)
 	if error != "" { return failure(error) }
 	remaining := make(json.Array)
 	for value in items { if text(value.(json.Object)["id"]) != text(command["leadId"]) { append(&remaining, value) } }
@@ -162,7 +213,7 @@ remove_lead :: proc(state: ^State, command: json.Object) -> json.Object {
 	return plan(state, command, writes, true)
 }
 connections :: proc(state: ^State, loaded: View) -> json.Object {
-	leads, error := lead_records(state)
+	leads, error := lead_records(state, loaded)
 	if error != "" { return failure(error) }
 	for value, index in leads {
 		lead := value.(json.Object); stale := false

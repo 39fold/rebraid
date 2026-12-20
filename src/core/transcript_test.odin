@@ -67,7 +67,9 @@ caption_capture_preserves_original_timing_attributions_and_no_op_metadata_bytes 
 	testing.expect(t, state.files[metadata_path] == before && state.revision == revision)
 	input["language"] = "fr" // Keep a distinct attribution, never overwrite or ignore a correction.
 	transcript_test_apply(t, &state, "intake", input)
-	item := source_item(&state, hash)["result"].(json.Object)
+	loaded, load_error := view(&state)
+	testing.expect(t, load_error == "")
+	item := source_item(loaded, hash)["result"].(json.Object)
 	variants := item["transcripts"].(json.Array)
 	testing.expect(t, len(variants) == 2 && text(variants[0].(json.Object)["language"]) == "en" && text(variants[1].(json.Object)["language"]) == "fr")
 	testing.expect(t, state.files[original_path] == TRANSCRIPT_FIXTURE)
@@ -96,8 +98,10 @@ caption_passage_mapping_survives_review_publication_and_rejects_split_surrogates
 	if text(review["id"]) == "" { return }
 	draft_entry := obj(); draft_entry["decision"], draft_entry["body"] = "include", "Alpha 😀.\n\nAlpha 😀."
 	draft := obj(); draft["reviewId"], draft["version"], draft["draft"] = review["id"], f64(1), arr(draft_entry)
+	draft["reviewHash"] = review["reviewHash"]
 	selected := transcript_test_apply(t, &state, "draft", draft)
 	approval := obj(); approval["reviewId"], approval["version"], approval["confirmation"] = review["id"], selected["version"], "APPLY 1 CHANGES"
+	approval["reviewHash"] = selected["reviewHash"]
 	transcript_test_apply(t, &state, "approve", approval)
 	loaded, load_error := view(&state)
 	testing.expect(t, load_error == "" && len(loaded.pages) == 1 && loaded.pages[0].node.citations[0].quote == "Alpha 😀.\n\nAlpha 😀.")
@@ -151,6 +155,8 @@ caption_pages_are_bounded_and_markdown_long_extension_preserves_originals :: pro
 	input := obj(); original_markdown := "\ufeff# Original\r\n\r\nEvidence."; encoded, _ := base64.encode(transmute([]u8)original_markdown)
 	input["title"], input["fileName"], input["original"] = "Markdown", "notes.markdown", encoded
 	markdown := transcript_test_apply(t, &state, "intake", input)
-	item := source_item(&state, text(markdown["id"]))["result"].(json.Object)
-	testing.expect(t, text(item["body"]) == "# Original\n\nEvidence." && len(item["transcripts"].(json.Array)) == 0)
+	loaded, load_error := view(&state)
+	testing.expect(t, load_error == "")
+	item := source_item(loaded, text(markdown["id"]))["result"].(json.Object)
+	testing.expect(t, loaded.by_hash[text(item["id"])].text == "# Original\n\nEvidence." && len(item["transcripts"].(json.Array)) == 0)
 }

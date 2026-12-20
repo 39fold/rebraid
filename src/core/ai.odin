@@ -43,7 +43,7 @@ compile_selector :: proc(titles: []string, pages: []compiler.Existing_Page, data
 	return result, ""
 }
 compile_source :: proc(state: ^State, loaded: View, command: json.Object) -> json.Object {
-	source, error := source(state, text(command["sourceHash"]))
+	source, error := verified_source(loaded, text(command["sourceHash"]))
 	if error != "" { return failure(error) }
 	capture := portable.digest(join(research_revision(loaded), source.hash, portable.digest(state.files[join("sources/", source.hash, "/meta.json")])))
 	if expected := text(command["capture"]); expected != "" {
@@ -81,7 +81,7 @@ compile_source :: proc(state: ^State, loaded: View, command: json.Object) -> jso
 	if compile_error != "" { return failure(compile_error) }
 	if replay.index != len(replay.replies) { return failure("The compilation transcript contains unused responses") }
 	compiled.compilation["generationId"] = command["id"]
-	return create_review(state, command, "ingest", arr(source.hash), compiled.changes, compiled.compilation)
+	return create_review(state, loaded, command, "ingest", arr(source.hash), compiled.changes, compiled.compilation)
 }
 
 Research_Row :: struct {
@@ -196,7 +196,7 @@ ask :: proc(state: ^State, loaded: View, command: json.Object) -> json.Object {
 	result["citations"] = citations
 	return success(result)
 }
-saved_answers :: proc(state: ^State) -> (json.Array, string) {
+saved_answers :: proc(state: ^State, loaded: View) -> (json.Array, string) {
 	raw, present := state.files["research-answers.json"]
 	if !present { return make(json.Array), "" }
 	root, error := object(raw); answers, ok := portable.array(root, "answers", 128)
@@ -214,8 +214,8 @@ saved_answers :: proc(state: ^State) -> (json.Array, string) {
 		for citation_value in citations {
 			citation := citation_value.(json.Object); proofs, _ := portable.array(citation, "sourceCitations", 100)
 			for proof_value in proofs {
-				proof := proof_value.(json.Object); source, source_error := source(state, text(proof["sourceHash"]))
-				quote, valid := portable.utf16_slice(source.text, number(proof["start"]), number(proof["end"]))
+				proof := proof_value.(json.Object); source, source_error := verified_source(loaded, text(proof["sourceHash"]))
+				quote, valid := source_passage(source, number(proof["start"]), number(proof["end"]))
 				if source_error != "" || !valid || quote != text(proof["quote"]) { return nil, "Saved research source evidence changed" }
 			}
 		}
@@ -254,9 +254,9 @@ save_answer :: proc(state: ^State, loaded: View, command: json.Object, brief := 
 		}
 		fields["citations"], fields["revisions"], fields["links"] = citations, revisions, links
 		change := obj(); change["action"], change["pageId"], change["baseHash"], change["page"] = "new", json.Null{}, json.Null{}, fields
-		return create_review(state, command, "brief", hashes, arr(change))
+		return create_review(state, loaded, command, "brief", hashes, arr(change))
 	}
-	items, store_error := saved_answers(state)
+	items, store_error := saved_answers(state, loaded)
 	if store_error != "" { return failure(store_error) }
 	if len(items) >= 128 { return failure("This library already contains 128 saved answers") }
 	for value in items {
@@ -286,7 +286,7 @@ prepared_request :: proc(loaded: View, command: json.Object) -> string {
 }
 
 brief_from_finding :: proc(state: ^State, loaded: View, command: json.Object) -> json.Object {
-	items, error := saved_answers(state)
+	items, error := saved_answers(state, loaded)
 	if error != "" { return failure(error) }
 	for value in items {
 		record := value.(json.Object)

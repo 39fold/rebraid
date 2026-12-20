@@ -2,6 +2,7 @@
 export const MAX_BYTES = 128 * 2 ** 20;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
+const sourceDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export function toBase64(bytes) {
   let binary = "";
@@ -10,8 +11,18 @@ export function toBase64(bytes) {
   return btoa(binary);
 }
 export function fromBase64(value) {
-  if (typeof value !== "string" || value.length > 36 * 2 ** 20 || value.length % 4 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value))
+  if (typeof value !== "string" || value.length > 36 * 2 ** 20 || value.length % 4)
     throw Error("A retained file has an invalid binary encoding");
+  // atob accepts whitespace. Validate the alphabet and trailing padding
+  // explicitly without a repeated regexp group proportional to file size.
+  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  const end = value.length - padding;
+  if (value.length / 4 * 3 - padding > 25 * 2 ** 20) throw Error("The backup exceeds its supported file or library bounds");
+  for (let i = 0; i < end; i++) {
+    const c = value.charCodeAt(i);
+    if (!(c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 48 && c <= 57 || c === 43 || c === 47))
+      throw Error("A retained file has an invalid binary encoding");
+  }
   const binary = atob(value), result = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) result[i] = binary.charCodeAt(i);
   return result;
@@ -32,6 +43,13 @@ export async function createEngine(wasm, runtime = globalThis.odin) {
     new Uint8Array(api.memory.buffer, pointer, bytes.length).set(bytes);
     return pointer;
   };
+  // Consume this view before the next Wasm call can grow memory.
+  const readFile = (path, limit = 25 << 20) => {
+    const name = encoder.encode(path); writeInput(name);
+    const pointer = api.file_read(name.length), size = api.response_size();
+    if (size > limit) throw Error("The retained file exceeds its supported bound");
+    return new Uint8Array(api.memory.buffer, pointer, size);
+  };
   const command = request => {
     const bytes = encoder.encode(JSON.stringify(request));
     if (bytes.length > 16 * 2 ** 20) throw Error("This operation is too large; retained evidence was not truncated");
@@ -40,6 +58,12 @@ export async function createEngine(wasm, runtime = globalThis.odin) {
     if (size > 16 * 2 ** 20) throw Error("The browser response exceeds its supported bound");
     const response = JSON.parse(decoder.decode(new Uint8Array(api.memory.buffer, pointer, size)));
     if (response.ok !== true) throw Error(typeof response.error === "string" ? response.error : "The library operation could not be completed");
+    if (request.op === "item" && request.kind === "source") {
+      const item = response.result;
+      if (item.kind !== "source" || item.id !== request.itemId || !/^[a-f0-9]{64}$/.test(item.id))
+        throw Error("Invalid source identity");
+      item.body = sourceDecoder.decode(readFile(`sources/${item.id}/source.txt`, 20 << 20));
+    }
     return response;
   };
   const load = (files, revision = 0) => {
@@ -55,16 +79,17 @@ export async function createEngine(wasm, runtime = globalThis.odin) {
       input.set(name); input.set(content, name.length); writeInput(input);
       if (api.library_file(name.length, content.length) !== 1) throw Error("The backup contains an unsafe, repeated or unsupported file");
     }
-    if (files.size) command({ op: "status" });
+    if (files.size) return command({ op: "status" }).result;
   };
   const exportArchive = () => {
     const pointer = api.archive_export(), size = api.response_size();
     if (!size) throw Error("The complete backup could not be prepared");
     return new Uint8Array(api.memory.buffer, pointer, size).slice();
   };
-  const importArchive = bytes => {
+  const importArchive = (bytes, revision = 0) => {
+    if (!Number.isSafeInteger(revision) || revision < 0) throw Error("Invalid saved library revision");
     if (!bytes.length || bytes.length > MAX_BYTES + 12 * 2 ** 20) throw Error("The backup is empty or too large");
-    api.library_reset(0); writeInput(bytes);
+    api.library_reset(revision); writeInput(bytes);
     const pointer = api.archive_import(bytes.length), size = api.response_size();
     const result = JSON.parse(decoder.decode(new Uint8Array(api.memory.buffer, pointer, size)));
     if (!result.ok) throw Error(result.error);
@@ -72,11 +97,7 @@ export async function createEngine(wasm, runtime = globalThis.odin) {
   };
   const files = () => {
     const paths = command({ op: "file-list" }).result, result = new Map();
-    for (const path of paths) {
-      const name = encoder.encode(path); writeInput(name);
-      const pointer = api.file_read(name.length), size = api.response_size();
-      result.set(path, toBase64(new Uint8Array(api.memory.buffer, pointer, size)));
-    }
+    for (const path of paths) result.set(path, toBase64(readFile(path)));
     return result;
   };
   return { command, load, exportArchive, importArchive, files, memoryBytes: () => api.memory.buffer.byteLength };

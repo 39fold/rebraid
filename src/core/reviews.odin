@@ -21,7 +21,18 @@ read_review :: proc(state: ^State, id: string) -> (portable.Review, string) {
 	if !found { return {}, "This proposal is no longer in the library" }
 	return portable.review_parse(raw, id)
 }
-create_review :: proc(state: ^State, command: json.Object, kind: string, hashes, changes: json.Array, compilation: json.Object = nil) -> json.Object {
+// Restored copies can share the review ID and version but contain different
+// edits. Bind mutations to the bytes the editor inspected, including choices.
+pending_review :: proc(state: ^State, command: json.Object) -> (portable.Review, string) {
+	review, error := read_review(state, text(command["reviewId"]))
+	if error != "" { return {}, error }
+	if review.status != "pending" || review.version != number(command["version"]) ||
+	   text(command["reviewHash"]) != portable.digest(state.files[review_path(review.id)]) {
+		return {}, "The proposal changed. Your edits are kept; inspect the current saved version before continuing"
+	}
+	return review, ""
+}
+create_review :: proc(state: ^State, loaded: View, command: json.Object, kind: string, hashes, changes: json.Array, compilation: json.Object = nil) -> json.Object {
 	id := text(command["id"])
 	if _, present := state.files[review_path(id)]; present { return failure("This proposal identity is already saved; open the existing review") }
 	root := obj(); root["id"], root["kind"], root["version"], root["status"], root["createdAt"] = id, kind, f64(1), "pending", command["now"]
@@ -33,17 +44,19 @@ create_review :: proc(state: ^State, command: json.Object, kind: string, hashes,
 	raw := join(encode(root), "\n")
 	review, error := portable.review_parse(raw, id)
 	if error != "" { return failure(error) }
-	for change in review.changes { if proof_error := evidence(state, change.page); proof_error != "" { return failure(proof_error) } }
+	for change in review.changes { if proof_error := evidence(state, loaded, change.page); proof_error != "" { return failure(proof_error) } }
 	writes := make(json.Array); write(state, &writes, review_path(id), raw)
 	result := obj(); result["kind"], result["id"], result["status"] = "review", id, "pending"
+	result["reviewHash"] = portable.digest(raw)
 	return plan(state, command, writes, result)
 }
-excerpt :: proc(state: ^State, command: json.Object) -> json.Object {
-	source, error := source(state, text(command["sourceHash"]))
+excerpt :: proc(state: ^State, loaded: View, command: json.Object) -> json.Object {
+	source, error := verified_source(loaded, text(command["sourceHash"]))
 	if error != "" { return failure(error) }
-	start, start_ok := portable.integer(command, "start", 0, 500_000)
-	end, end_ok := portable.integer(command, "end", start+1, min(start+4000, 500_000))
-	quote, span_ok := portable.utf16_slice(source.text, start, end)
+	// Byte length bounds UTF-16 offsets even for larger restored sources.
+	start, start_ok := portable.integer(command, "start", 0, i64(len(source.text)))
+	end, end_ok := portable.integer(command, "end", start+1, start+4000)
+	quote, span_ok := source_passage(source, start, end)
 	title, title_ok := portable.field(command, "title", 120)
 	if !start_ok || !end_ok || !span_ok || !title_ok { return failure("Choose a source passage of up to 4000 characters and a page title") }
 	fields := obj(); fields["title"], fields["type"], fields["body"] = title, "concept", quote
@@ -51,7 +64,7 @@ excerpt :: proc(state: ^State, command: json.Object) -> json.Object {
 	citation := obj(); citation["sourceHash"], citation["start"], citation["end"], citation["quote"], citation["claim"] = source.hash, f64(start), f64(end), quote, quote
 	fields["citations"] = arr(citation)
 	change := obj(); change["action"], change["pageId"], change["baseHash"], change["page"] = "new", json.Null{}, json.Null{}, fields
-	return create_review(state, command, "maintenance", arr(source.hash), arr(change))
+	return create_review(state, loaded, command, "maintenance", arr(source.hash), arr(change))
 }
 edit_page :: proc(state: ^State, loaded: View, command: json.Object) -> json.Object {
 	page, found := find_page(loaded, text(command["itemId"]))
@@ -61,11 +74,12 @@ edit_page :: proc(state: ^State, loaded: View, command: json.Object) -> json.Obj
 	hashes := make(json.Array); seen := make(map[string]bool)
 	for citation in page.node.citations { if !seen[citation.source_hash] { append(&hashes, citation.source_hash); seen[citation.source_hash] = true } }
 	change := obj(); change["action"], change["pageId"], change["baseHash"], change["page"] = "merge", page.node.id, page.node.hash, fields
-	return create_review(state, command, "maintenance", hashes, arr(change))
+	return create_review(state, loaded, command, "maintenance", hashes, arr(change))
 }
 review_detail :: proc(state: ^State, command: json.Object) -> json.Object {
 	review, error := read_review(state, text(command["reviewId"]))
 	if error != "" { return failure(error) }
+	review.root["reviewHash"] = portable.digest(state.files[review_path(review.id)])
 	return success(review.root)
 }
 review_list :: proc(loaded: View) -> json.Object {
@@ -79,16 +93,17 @@ review_list :: proc(loaded: View) -> json.Object {
 	return success(items)
 }
 save_draft :: proc(state: ^State, command: json.Object) -> json.Object {
-	review, error := read_review(state, text(command["reviewId"]))
+	review, error := pending_review(state, command)
 	if error != "" { return failure(error) }
-	if review.status != "pending" || review.version != number(command["version"]) { return failure("The proposal changed. Your edits are kept; reload its saved version before saving again") }
 	_, draft, draft_error := portable.review_parse_draft(command["draft"], review.changes)
 	if draft_error != "" { return failure(draft_error) }
 	review.root["draft"], review.root["version"] = draft, f64(review.version+1)
 	raw := join(encode(review.root), "\n")
 	if _, validate_error := portable.review_parse(raw, review.id); validate_error != "" { return failure(validate_error) }
 	writes := make(json.Array); write(state, &writes, review_path(review.id), raw)
-	return plan(state, command, writes, review.root)
+	result := obj()
+	result["id"], result["version"], result["reviewHash"] = review.id, review.root["version"], portable.digest(raw)
+	return plan(state, command, writes, result)
 }
 history_image :: proc(state: ^State, path: string, after: json.Value) -> json.Object {
 	image := obj(); image["path"], image["before"], image["after"] = path, json.Null{}, after
@@ -106,9 +121,8 @@ finish_history :: proc(state: ^State, command: json.Object, review: portable.Rev
 	return plan(state, command, writes, result)
 }
 approve :: proc(state: ^State, loaded: View, command: json.Object, reject := false) -> json.Object {
-	review, error := read_review(state, text(command["reviewId"]))
+	review, error := pending_review(state, command)
 	if error != "" { return failure(error) }
-	if review.status != "pending" || review.version != number(command["version"]) { return failure("The proposal changed; inspect its current saved version") }
 	selected := 0
 	for draft in review.draft {
 		if !reject && draft.decision == "pending" { return failure("Save your choices for every change before publishing") }
@@ -131,7 +145,7 @@ approve :: proc(state: ^State, loaded: View, command: json.Object, reject := fal
 			if draft.has_citations { fields["citations"] = portable.review_citations_json(draft.citations) }
 			page, page_error := portable.review_page(fields)
 			if page_error != "" { return failure(page_error) }
-			if proof_error := evidence(state, page); proof_error != "" { return failure(proof_error) }
+			if proof_error := evidence(state, loaded, page); proof_error != "" { return failure(proof_error) }
 			id := change.page_id
 			if change.action == "new" { id = page_id(fmt.aprintf("%s:%d", review.id, index)); count += 1 }
 			path := note_path(id)

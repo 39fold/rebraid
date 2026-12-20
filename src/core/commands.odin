@@ -57,14 +57,15 @@ intake :: proc(state: ^State, command: json.Object) -> json.Object {
 	result["attributionAdded"] = attribution_added
 	return plan(state, command, writes, result)
 }
-source_item :: proc(state: ^State, hash: string) -> json.Object {
-	source, error := source(state, hash)
+source_item :: proc(loaded: View, hash: string) -> json.Object {
+	source, error := verified_source(loaded, hash)
 	if error != "" { return failure(error) }
-	result := obj(); result["kind"], result["id"], result["title"], result["body"], result["revision"] = "source", source.hash, source.title, source.text, source.hash
+	// The host reads the verified text via file_read outside the JSON envelope.
+	result := obj(); result["kind"], result["id"], result["title"], result["revision"] = "source", source.hash, source.title, source.hash
 	result["extractionVerified"] = source.verified
 	result["originals"] = source.metadata["originals"]
 	result["transcripts"] = transcript_summaries(source.metadata)
-	manifest, _ := file_object(state, "vault.json"); result["vaultId"] = manifest["vaultId"]
+	result["vaultId"] = loaded.id
 	return success(result)
 }
 page_item :: proc(state: ^State, loaded: View, id: string) -> json.Object {
@@ -95,8 +96,8 @@ run :: proc(state: ^State, raw: string) -> string {
 	case "excerpt": keys = join(keys, "|sourceHash|title|start|end")
 	case "edit-page": keys = join(keys, "|itemId|revision|body")
 	case "review": keys = join(keys, "|reviewId")
-	case "draft": keys = join(keys, "|reviewId|version|draft")
-	case "approve", "reject": keys = join(keys, "|reviewId|version|confirmation")
+	case "draft": keys = join(keys, "|reviewId|version|reviewHash|draft")
+	case "approve", "reject": keys = join(keys, "|reviewId|version|reviewHash|confirmation")
 	case "undo": keys = join(keys, "|operationId|confirmation")
 	case "item", "suggestions": keys = join(keys, "|kind|itemId")
 	case "keep-lead": keys = join(keys, "|a|b|note")
@@ -125,7 +126,7 @@ run :: proc(state: ^State, raw: string) -> string {
 	case "youtube-capture": result = youtube_capture(state, command)
 	case "youtube-cache": result = youtube_cached(loaded, command)
 	case "transcript": result = transcript_page(state, command)
-	case "excerpt": result = excerpt(state, command)
+	case "excerpt": result = excerpt(state, loaded, command)
 	case "edit-page": result = edit_page(state, loaded, command)
 	case "reviews": result = review_list(loaded)
 	case "review": result = review_detail(state, command)
@@ -136,7 +137,7 @@ run :: proc(state: ^State, raw: string) -> string {
 	case "undo": result = undo(state, command)
 	case "suggestions": result = suggestions(state, loaded, command)
 	case "keep-lead": result = keep_lead(state, loaded, command)
-	case "remove-lead": result = remove_lead(state, command)
+	case "remove-lead": result = remove_lead(state, loaded, command)
 	case "connections": result = connections(state, loaded)
 	case "compile": result = compile_source(state, loaded, command)
 	case "ask": result = ask(state, loaded, command)
@@ -144,11 +145,16 @@ run :: proc(state: ^State, raw: string) -> string {
 	case "save-brief": result = save_answer(state, loaded, command, true)
 	case "brief-from-finding": result = brief_from_finding(state, loaded, command)
 	case "item":
-		if text(command["kind"]) == "source" { result = source_item(state, text(command["itemId"])) } else if text(command["kind"]) == "answer" {
-			answers, _ := saved_answers(state); result = failure("This finding is no longer saved")
+		if text(command["kind"]) == "source" { result = source_item(loaded, text(command["itemId"])) } else if text(command["kind"]) == "answer" {
+			answers, _ := saved_answers(state, loaded); result = failure("This finding is no longer saved")
 			for value in answers { answer := value.(json.Object); if text(answer["id"]) == text(command["itemId"]) { answer["kind"] = "answer"; result = success(answer); break } }
 		} else { result = page_item(state, loaded, text(command["itemId"])) }
 	case: result = failure("This operation is not supported")
+	}
+	// Reuse does not produce a write plan. Let the host verify the same
+	// snapshot before reporting that the requested work is already saved.
+	if (text(command["id"]) != "" || op == "youtube-cache") && !("writes" in result) && !("request" in result) {
+		result["baseRevision"], result["vaultId"] = f64(state.revision), loaded.id
 	}
 	return encode(result)
 }
