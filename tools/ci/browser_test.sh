@@ -327,8 +327,10 @@ for phase in success transport malformed protocol invalid-result empty whitespac
     grep -q 'Browser suite timed out' "$diagnostics/$phase.log" || fail "$phase: missing deadline failure"
     [[ -s "$CI_FIXTURE_CASE/poll-timeouts" ]] || fail "$phase: no polling request was exercised"
     while read -r maximum; do
-      [[ "$maximum" =~ ^[1-9][0-9]*$ ]] && ((maximum <= SOURCEGROVE_BROWSER_TIMEOUT_SECONDS)) \
-        || fail "$phase: request timeout $maximum exceeded the remaining budget"
+      if ! [[ "$maximum" =~ ^[1-9][0-9]*$ ]] ||
+        ((maximum > SOURCEGROVE_BROWSER_TIMEOUT_SECONDS)); then
+        fail "$phase: request timeout $maximum exceeded the remaining budget"
+      fi
     done <"$CI_FIXTURE_CASE/poll-timeouts"
     if [[ "$phase" == deadline-request ]]; then
       mapfile -t request_limits <"$CI_FIXTURE_CASE/poll-timeouts"
