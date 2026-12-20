@@ -51,9 +51,11 @@ export async function check(profile, signal, fetcher) {
   if (!Array.isArray(info.capabilities) || !info.capabilities.includes("completion") || !Number.isSafeInteger(capacity) || capacity < context) throw Error("This model does not advertise enough context for the selected request size");
   return { endpoint: base, model: profile.model, modelDigest: installed.digest, context, inputBudget: context - Math.min(4096, Math.floor(context / 3)) - 1024 };
 }
-export async function generate(profile, input, signal, fetcher) {
+export async function generate(profile, input, signal, fetcher, beforeChat) {
   const checked = await check(profile, signal, fetcher);
   if (bytes(input.system) + bytes(input.input) > checked.inputBudget) throw Error("This evidence exceeds the checked context allowance. Nothing was truncated.");
+  // The provider checks above can outlive the library snapshot.
+  if (beforeChat) await beforeChat();
   const output = await request(checked.endpoint, "/api/chat", { model: checked.model, messages: [{ role: "system", content: input.system }, { role: "user", content: input.input }], stream: false, think: false, truncate: false, shift: false, format: "json", options: { num_ctx: checked.context, num_predict: Math.min(4096, Math.floor(checked.context / 3)), temperature: 0 } }, signal, 120000, fetcher);
   if (output.model !== checked.model || output.done !== true || output.done_reason && output.done_reason !== "stop" || output.message?.role !== "assistant" || typeof output.message.content !== "string" || bytes(output.message.content) > 128 * 1024 || output.message.tool_calls?.length)
     throw Error("The assistant did not finish a valid answer; no proposal was accepted");

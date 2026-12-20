@@ -28,6 +28,26 @@ function completed(transaction) {
     transaction.onerror = () => {}; // onabort is the definitive transaction outcome.
   });
 }
+// Keep only operation IDs in commit order. Rebuild once for older databases
+// or after a write from a tab that predates this metadata.
+function rememberReceipt(meta, receipts, id, revision) {
+  const save = ids => {
+    ids.push(id);
+    while (ids.length > MAX_RECEIPTS) receipts.delete(ids.shift());
+    meta.put({ revision, ids }, "receiptOrder");
+  };
+  const order = meta.get("receiptOrder");
+  order.onsuccess = () => {
+    if (order.result?.revision === revision - 1) return save(order.result.ids);
+    const entries = [], cursor = receipts.openCursor();
+    cursor.onsuccess = () => {
+      const row = cursor.result;
+      if (!row) return save(entries.sort((a, b) => a.revision - b.revision).map(entry => entry.id));
+      if (row.key !== id) entries.push({ id: row.key, revision: row.value.revision });
+      row.continue();
+    };
+  };
+}
 export async function openStore(factory = globalThis.indexedDB, name = DB_NAME) {
   if (!factory) throw Error("This browser cannot provide local library storage");
   const db = await opened(factory, name);
@@ -48,7 +68,11 @@ export async function openStore(factory = globalThis.indexedDB, name = DB_NAME) 
     return { files, revision: value ?? 0 };
   };
   const receipt = id => read("receipts", id);
-  const commit = async (plan, fingerprint) => {
+  const checkRevision = async revision => {
+    if (await read("meta", "revision") !== revision)
+      throw new StorageConflict("Another tab changed the library. Keep your input and reload saved work before continuing.");
+  };
+  const commit = async (plan, fingerprint, beforeWrite) => {
     if (!plan?.id || !Number.isSafeInteger(plan.baseRevision) || !Array.isArray(plan.writes) || !plan.writes.length)
       throw Error("The prepared save is incomplete");
     const old = await receipt(plan.id);
@@ -56,6 +80,7 @@ export async function openStore(factory = globalThis.indexedDB, name = DB_NAME) 
       if (old.fingerprint !== fingerprint) throw new StorageConflict("This save identity belongs to different input");
       return { revision: old.revision, result: old.result, replayed: true };
     }
+    beforeWrite?.();
     let reason = null;
     const transaction = db.transaction(["files", "meta", "receipts"], "readwrite", { durability: "strict" });
     const done = completed(transaction), files = transaction.objectStore("files"), meta = transaction.objectStore("meta"), receipts = transaction.objectStore("receipts");
@@ -66,12 +91,14 @@ export async function openStore(factory = globalThis.indexedDB, name = DB_NAME) 
       let remaining = plan.writes.length;
       const checked = () => {
         if (--remaining !== 0) return;
+        // The transaction may have waited behind another tab's write.
+        try { beforeWrite?.(); }
+        catch (error) { reason = error; transaction.abort(); return; }
         for (const change of plan.writes) { if (change.after === null) files.delete(change.path); else files.put(change.after, change.path); }
         const next = plan.baseRevision + 1;
         meta.put(next, "revision");
         receipts.put({ fingerprint, revision: next, result: plan.result }, plan.id);
-        // Receipts are operational retry data, not authoritative research history.
-        const keys = receipts.getAllKeys(); keys.onsuccess = () => { for (const key of keys.result.slice(0, Math.max(0, keys.result.length - MAX_RECEIPTS))) if (key !== plan.id) receipts.delete(key); };
+        rememberReceipt(meta, receipts, plan.id, next);
       };
       for (const change of plan.writes) {
         const original = files.get(change.path);
@@ -105,11 +132,12 @@ export async function openStore(factory = globalThis.indexedDB, name = DB_NAME) 
     revision.onsuccess = () => {
       if ((revision.result ?? 0) !== expectedRevision) { reason = new StorageConflict("The library changed while you inspected the backup"); transaction.abort(); return; }
       const store = transaction.objectStore("files"); store.clear(); transaction.objectStore("receipts").clear();
+      meta.put({ revision: expectedRevision + 1, ids: [] }, "receiptOrder");
       for (const [path, content] of files) store.put(content, path);
       meta.put(expectedRevision + 1, "revision");
     };
     try { await done; } catch { throw reason ?? Error("The backup was not restored; the previous library is kept"); }
     return expectedRevision + 1;
   };
-  return { snapshot, commit, receipt, settings, replace, close: () => db.close() };
+  return { snapshot, commit, receipt, checkRevision, settings, replace, close: () => db.close() };
 }

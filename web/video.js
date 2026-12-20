@@ -69,7 +69,9 @@ export async function importVideos(videos, { capture, cached, save, signal, upda
       video.status = "Saved"; video.saved = true; delete video.error;
     } catch (error) {
       if (signal.aborted && error.name === "AbortError") { video.status = "Not started"; update(video); break; }
-      video.status = "Failed"; video.error = error.message;
+      video.error = error.message;
+      if (error.code === "UNRESOLVED") { video.status = "Save unknown"; update(video); break; }
+      video.status = "Failed";
       // A lost worker is terminal. Its durable outcome must be checked after reload.
       if (["TERMINAL", "IMPORTER_STOPPED"].includes(error.code)) { update(video); break; }
     }

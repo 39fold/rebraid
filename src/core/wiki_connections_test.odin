@@ -16,6 +16,41 @@ hint_test_page :: proc(id: int, title: string, proofs: []string) -> portable.Pag
 }
 
 @(test)
+source_offsets_reuse_verified_boundaries_in_either_direction :: proc(t: ^testing.T) {
+	arena: mem.Dynamic_Arena; mem.dynamic_arena_init(&arena); defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
+	raw := join(strings.repeat("a", 1023), "😀", strings.repeat("漢", 2046), "😀end")
+	item := Source{text = raw, positions = new([dynamic]Text_Position)}
+	for wanted in ([]i64{3072, 3073, 3076, 3077, 1024, 1025, 1023, 2048, 0, -1, 3072, 3071}) {
+		expected, valid := model.utf16_byte_offset(raw, wanted)
+		actual, ok := source_offset(item, wanted)
+		testing.expect(t, valid == ok && (!valid || actual == expected))
+	}
+	testing.expect(t, len(item.positions^) == 3)
+}
+
+@(test)
+source_hints_use_whole_words_across_windows_and_repeated_lines :: proc(t: ^testing.T) {
+	arena: mem.Dynamic_Arena; mem.dynamic_arena_init(&arena); defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
+	raw := join("😀 Intro\n", strings.repeat("Intro\n", 50), strings.repeat("word ", 119), "Carbonated drinks. Redwood forest.")
+	index := source_index(raw)
+	testing.expect(t, "carbon" not_in index && "carbonated" in index && "redwood" in index)
+	for _, window in index {
+		actual, valid := portable.utf16_slice(raw, window.start, window.end)
+		testing.expect(t, valid && actual == window.quote && window.end-window.start <= 600)
+	}
+	exact := strings.repeat("x", MAX_WINDOW_UNITS)
+	long := source_index(join(exact, "\n", strings.repeat("y", MAX_WINDOW_UNITS+1), " forest"))
+	testing.expect(t, len(long) == 2 && exact in long && "forest" in long)
+	lines := make([]string, MAX_SOURCE_WINDOWS+1)
+	for _, i in lines { lines[i] = fmt.aprintf("word%d forest%d plants%d", i, i, i) }
+	testing.expect(t, len(source_index(strings.join(lines, "\n"))) == MAX_SOURCE_TERMS)
+	for _, i in lines { lines[i] = fmt.aprintf("word%d", i) }
+	testing.expect(t, len(source_index(strings.join(lines, "\n"))) == MAX_SOURCE_WINDOWS)
+}
+
+@(test)
 wiki_hints_use_secondary_cited_passages_whole_words_and_independent_sources :: proc(t: ^testing.T) {
 	arena: mem.Dynamic_Arena; mem.dynamic_arena_init(&arena); defer mem.dynamic_arena_destroy(&arena)
 	context.allocator = mem.dynamic_arena_allocator(&arena)

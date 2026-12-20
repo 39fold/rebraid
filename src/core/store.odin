@@ -26,8 +26,20 @@ State :: struct {
 	bytes: int,
 	pending: string,
 }
-Source :: struct { hash, title, text: string, metadata: json.Object, verified: bool }
-View :: struct { id, title, policy: string, sources: []Source, pages: []portable.Page, reviews: []portable.Review }
+Text_Position :: struct { units: i64, offset: int }
+Source :: struct {
+	hash, title, text: string,
+	metadata: json.Object,
+	verified: bool,
+	positions: ^[dynamic]Text_Position,
+}
+View :: struct {
+	id, title, policy: string,
+	sources: []Source,
+	by_hash: map[string]Source,
+	pages: []portable.Page,
+	reviews: []portable.Review,
+}
 
 init :: proc(state: ^State, revision: i64 = 0) {
 	state.allocator = context.allocator
@@ -121,19 +133,55 @@ source :: proc(state: ^State, hash: string) -> (result: Source, error: string) {
 		media := text(entry["mediaType"])
 		if media != "text/plain" && media != "text/markdown" && media != "text/vtt" && media != "application/x-subrip" && media != "application/pdf" && media != "application/json" { return {}, "Original source media type is invalid" }
 		bytes, present := state.files[join(base, "/originals/", original_hash, ".bin")]
-		if !present || portable.digest(bytes) != original_hash || number(entry["size"]) != i64(len(bytes)) { return {}, "An archived original failed verification" }
+		if !present || number(entry["size"]) != i64(len(bytes)) { return {}, "An archived original failed verification" }
 	}
 	if transcript_error := validate_transcripts(state, metadata, raw); transcript_error != "" { return {}, transcript_error }
 	verified := true
 	if value, exists := metadata["legacyExtractionVerified"]; exists { flag, is_bool := value.(bool); verified = (is_bool && flag) || text(value) == "true" }
-	return Source{hash, title, raw, metadata, verified}, ""
+	return Source{hash, title, raw, metadata, verified, new([dynamic]Text_Position)}, ""
 }
-evidence :: proc(state: ^State, page: portable.Page) -> string {
+// Share sparse offsets only within this verified view. Each checkpoint is
+// the first rune boundary at or after a multiple of 1024 UTF-16 units.
+source_offset :: proc(item: Source, wanted: i64) -> (int, bool) {
+	if wanted < 0 || wanted > i64(len(item.text)) { return 0, false }
+	stride :: 1024
+	positions := item.positions
+	block := min(int(wanted / stride), len(positions^))
+	at: Text_Position
+	if block > 0 { at = positions^[block-1] }
+	if at.units > wanted { return 0, false }
+	for r, offset in item.text[at.offset:] {
+		if at.units >= i64(len(positions^)+1)*stride {
+			append(positions, Text_Position{at.units, at.offset+offset})
+		}
+		if at.units == wanted { return at.offset+offset, true }
+		at.units += 2 if r > 0xffff else 1
+		if at.units > wanted { return 0, false }
+	}
+	return len(item.text), at.units == wanted
+}
+source_passage :: proc(item: Source, start, end: i64) -> (string, bool) {
+	if start < 0 || end <= start || end > i64(len(item.text)) { return "", false }
+	a, start_ok := source_offset(item, start)
+	if !start_ok { return "", false }
+	b, end_ok := source_offset(item, end)
+	if !end_ok { return "", false }
+	return item.text[a:b], true
+}
+verified_source :: proc(loaded: View, hash: string) -> (Source, string) {
+	item, found := loaded.by_hash[hash]
+	if !found { return {}, "The cited source is missing from this library" }
+	return item, ""
+}
+evidence :: proc(state: ^State, loaded: View, page: portable.Page) -> string {
 	if len(page.node.citations) == 0 && page.legacy_hash == "" { return "A Wiki page requires cited evidence" }
+	return verify_passages(state, loaded, page)
+}
+verify_passages :: proc(state: ^State, loaded: View, page: portable.Page) -> string {
 	for citation in page.node.citations {
-		source, error := source(state, citation.source_hash)
+		source, error := verified_source(loaded, citation.source_hash)
 		if error != "" { return error }
-		quote, ok := portable.utf16_slice(source.text, citation.start.(i64), citation.end.(i64))
+		quote, ok := source_passage(source, citation.start.(i64), citation.end.(i64))
 		if !ok || quote != citation.quote { return "A citation does not match its exact immutable source passage" }
 	}
 	if page.legacy_hash != "" {
@@ -143,7 +191,7 @@ evidence :: proc(state: ^State, page: portable.Page) -> string {
 		for value in references {
 			reference := value.(json.Object); original_hash := text(reference["originalHash"])
 			if !strings.contains(raw, join("<!-- synthesis-source:", original_hash, " -->")) { return "A predecessor source mapping is missing from the retained original" }
-			source, source_error := source(state, text(reference["sourceHash"]))
+			source, source_error := verified_source(loaded, text(reference["sourceHash"]))
 			hashes, hashes_ok := portable.array(source.metadata, "legacyHashes", 1000)
 			if source_error != "" || !hashes_ok { return "A predecessor source mapping is invalid" }
 			found := false; for hash in hashes { if text(hash) == original_hash { found = true } }
@@ -166,13 +214,19 @@ view :: proc(state: ^State) -> (result: View, error: string) {
 	if !valid_policy || policy_units < 200 || policy_units > 16_000 || !strings.has_prefix(portable.normalize(result.policy), "# ") { return {}, "The library policy is missing or outside its bounds" }
 	result.sources = make([]Source, 0); result.pages = make([]portable.Page, 0); result.reviews = make([]portable.Review, 0)
 	sources := make([dynamic]Source); pages := make([dynamic]portable.Page); reviews := make([dynamic]portable.Review)
-	titles := make(map[string]bool); seen_sources := make(map[string]bool)
+	titles := make(map[string]bool)
+	result.by_hash = make(map[string]Source)
 	for path, raw in state.files {
 		if !valid_path(path) { return {}, "The library contains an unsupported path" }
-		if strings.has_prefix(path, "sources/") && !seen_sources[strings.split(path, "/")[1]] {
-			source_id := strings.split(path, "/")[1]; seen_sources[source_id] = true
+		if strings.has_prefix(path, "sources/") {
+			parts := strings.split(path, "/")
+			// Check every original, including retained files without descriptors.
+			if len(parts) == 4 && portable.digest(raw) != parts[3][:64] { return {}, "An archived original failed verification" }
+			source_id := parts[1]
+			if source_id in result.by_hash { continue }
 			source, source_error := source(state, source_id)
 			if source_error != "" { return {}, source_error }
+			result.by_hash[source_id] = source
 			append(&sources, source)
 		}
 		if strings.has_prefix(path, "notes/") {
@@ -185,7 +239,6 @@ view :: proc(state: ^State) -> (result: View, error: string) {
 			key, case_ok := portable.title_key(page.node.title)
 			if !case_ok || titles[key] { return {}, "Wiki page titles must be distinct" }
 			titles[key] = true
-			if proof_error := evidence(state, page); proof_error != "" { return {}, proof_error }
 			append(&pages, page)
 		}
 		if strings.has_prefix(path, "reviews/") {
@@ -198,9 +251,24 @@ view :: proc(state: ^State) -> (result: View, error: string) {
 			if history_error != "" || op.id != path[8:len(path)-5] { return {}, "A history record is invalid" }
 		}
 	}
-	if _, lead_error := lead_records(state); lead_error != "" { return {}, lead_error }
-	if _, answer_error := saved_answers(state); answer_error != "" { return {}, answer_error }
 	if len(sources) > 1000 || len(pages) > 500 || len(reviews) > 1000 { return {}, "The library exceeds its source, page or review bound" }
+	// File iteration is unordered. Check each passage only after all sources
+	// and their originals have been verified for this exact tree.
+	for page in pages {
+		if proof_error := evidence(state, result, page); proof_error != "" { return {}, proof_error }
+	}
+	for review in reviews {
+		for hash in review.root["sourceHashes"].(json.Array) {
+			if _, source_error := verified_source(result, text(hash)); source_error != "" { return {}, source_error }
+		}
+		// Draft citations are a checked subset of the proposed passages.
+		// Publication rules for the edited text apply only on approval.
+		for change in review.changes {
+			if proof_error := verify_passages(state, result, change.page); proof_error != "" { return {}, proof_error }
+		}
+	}
+	if _, lead_error := lead_records(state, result); lead_error != "" { return {}, lead_error }
+	if _, answer_error := saved_answers(state, result); answer_error != "" { return {}, answer_error }
 	projection := make(map[string]portable.Page)
 	for page in pages { projection[page.node.id] = page }
 	if !portable.review_projection_bounded(projection) { return {}, "The library exceeds its Wiki relationship bound" }
@@ -293,7 +361,7 @@ catalogue :: proc(state: ^State, loaded: View, command: json.Object) -> json.Obj
 		item := obj(); item["kind"], item["id"], item["title"] = "page", page.node.id, page.node.title
 		item["summary"] = "Wiki page"; item["revision"] = page.node.hash; append(&items, item)
 	}
-	answers, answers_error := saved_answers(state)
+	answers, answers_error := saved_answers(state, loaded)
 	if answers_error != "" { return failure(answers_error) }
 	for value in answers {
 		answer, answer_ok := value.(json.Object)
