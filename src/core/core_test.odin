@@ -1,10 +1,10 @@
 #+test
 package browser_core
 
+import portable "../portable"
 import "core:encoding/json"
 import "core:mem"
 import "core:testing"
-import portable "../portable"
 
 @(test)
 prepared_files_survive_command_arena_reset_without_publishing_early :: proc(t: ^testing.T) {
@@ -15,7 +15,10 @@ prepared_files_survive_command_arena_reset_without_publishing_early :: proc(t: ^
 	mem.dynamic_arena_init(&arena)
 	defer mem.dynamic_arena_destroy(&arena)
 	context.allocator = mem.dynamic_arena_allocator(&arena)
-	raw := run(&state, `{"op":"init","id":"11111111-1111-4111-8111-111111111111","vaultId":"22222222-2222-4222-8222-222222222222","now":"2026-12-04T12:00:00.000Z","title":"Synthetic"}`)
+	raw := run(
+		&state,
+		`{"op":"init","id":"11111111-1111-4111-8111-111111111111","vaultId":"22222222-2222-4222-8222-222222222222","now":"2026-12-04T12:00:00.000Z","title":"Synthetic"}`,
+	)
 	root, error := object(raw)
 	testing.expect(t, error == "" && root["ok"].(bool))
 	testing.expect(t, len(state.files) == 0 && state.pending != "")
@@ -53,7 +56,9 @@ projected_invalid_history_or_cross_library_write_cannot_mutate_live_files :: pro
 	manifest := `{"formatVersion":2,"application":"sourcegrove","vaultId":"22222222-2222-4222-8222-222222222222","createdAt":"2026-12-04T12:00:00.000Z"}`
 	testing.expect(t, load_file(&state, "vault.json", manifest))
 	testing.expect(t, load_file(&state, "schema.md", POLICY))
-	command, _ := object(`{"id":"11111111-1111-4111-8111-111111111111","vaultId":"22222222-2222-4222-8222-222222222222","now":"2026-12-04T12:00:00.000Z"}`)
+	command, _ := object(
+		`{"id":"11111111-1111-4111-8111-111111111111","vaultId":"22222222-2222-4222-8222-222222222222","now":"2026-12-04T12:00:00.000Z"}`,
+	)
 	writes := make(json.Array)
 	write(&state, &writes, "history/11111111-1111-4111-8111-111111111111.json", `{"writes":false}`)
 	result := plan(&state, command, writes, true)
@@ -62,6 +67,9 @@ projected_invalid_history_or_cross_library_write_cannot_mutate_live_files :: pro
 	write(&state, &writes, "schema.md", POLICY + "\n")
 	command["vaultId"] = "33333333-3333-4333-8333-333333333333"
 	result = plan(&state, command, writes, true)
-	testing.expect(t, !result["ok"].(bool) && state.pending == "" && state.files["schema.md"] == POLICY)
+	testing.expect(
+		t,
+		!result["ok"].(bool) && state.pending == "" && state.files["schema.md"] == POLICY,
+	)
 	testing.expect(t, portable.digest(state.files["vault.json"]) == portable.digest(manifest))
 }
