@@ -1,93 +1,158 @@
 #+test
 package compiler
 
+import model "../model"
 import "base:intrinsics"
 import "core:encoding/json"
 import "core:mem"
 import "core:strings"
 import "core:testing"
 import "core:time"
-import model "../model"
 
 Extraction_Replies :: struct {
-	t: ^testing.T,
-	source: string,
-	replies: []string,
-	retry_marker: string,
+	t:                        ^testing.T,
+	source:                   string,
+	replies:                  []string,
+	retry_marker:             string,
 	budget, calls, cancel_on: int,
 }
-extraction_reply :: proc(role, system, raw: string, cancel: ^i32, data: rawptr) -> (string, string) {
+extraction_reply :: proc(
+	role, system, raw: string,
+	cancel: ^i32,
+	data: rawptr,
+) -> (
+	string,
+	string,
+) {
 	fixture := (^Extraction_Replies)(data)
 	fixture.calls += 1
-	testing.expect(fixture.t, role == "extract" && len(system)+len(raw) <= fixture.budget)
+	testing.expect(fixture.t, role == "extract" && len(system) + len(raw) <= fixture.budget)
 	value, error := model.parse_json(raw)
-	testing.expect(fixture.t, error == "" && value.(json.Object)["source"].(string) == fixture.source)
+	testing.expect(
+		fixture.t,
+		error == "" && value.(json.Object)["source"].(string) == fixture.source,
+	)
 	if fixture.calls == 2 {
 		marker := EXTRACT_CORRECTION if fixture.retry_marker == "" else fixture.retry_marker
 		testing.expect(fixture.t, strings.contains(system, marker))
 	}
-	if fixture.calls == fixture.cancel_on { intrinsics.atomic_store_explicit(cancel, 1, .Relaxed) }
-	if fixture.calls > len(fixture.replies) { return "", "Unexpected correction request" }
-	return fixture.replies[fixture.calls-1], ""
+	if fixture.calls == fixture.cancel_on {intrinsics.atomic_store_explicit(cancel, 1, .Relaxed)}
+	if fixture.calls > len(fixture.replies) {return "", "Unexpected correction request"}
+	return fixture.replies[fixture.calls - 1], ""
 }
 
 @(test)
-empty_extraction_rechecks_the_complete_chunk_once_without_inventing_evidence :: proc(t: ^testing.T) {
+empty_extraction_rechecks_the_complete_chunk_once_without_inventing_evidence :: proc(
+	t: ^testing.T,
+) {
 	arena: mem.Dynamic_Arena; mem.dynamic_arena_init(&arena); defer mem.dynamic_arena_destroy(&arena)
 	context.allocator = mem.dynamic_arena_allocator(&arena)
 	source := "A heading.\r\n\r\nClosing evidence 😀."
 	empty := `{"claims":[]}`
 	for mode in ([]string{"recover", "empty", "invalid"}) {
 		second := `{"claims":[{"claim":"A closing finding.","quote":"Closing evidence 😀."}]}`
-		if mode == "empty" { second = empty }
-		if mode == "invalid" { second = `{"claims":[{"claim":"A closing finding.","quote":"absent"}]}` }
-		fixture := Extraction_Replies{t = t, source = source, budget = 4096, replies = []string{empty, second}, retry_marker = "previous extraction returned no findings"}
-		state := State{options = {input_budget = fixture.budget, user_data = &fixture}, generate = extraction_reply, started = time.tick_now()}
+		if mode == "empty" {second = empty}
+		if mode ==
+		   "invalid" {second = `{"claims":[{"claim":"A closing finding.","quote":"absent"}]}`}
+		fixture := Extraction_Replies {
+			t            = t,
+			source       = source,
+			budget       = 4096,
+			replies      = []string{empty, second},
+			retry_marker = "previous extraction returned no findings",
+		}
+		state := State {
+			options = {input_budget = fixture.budget, user_data = &fixture},
+			generate = extraction_reply,
+			started = time.tick_now(),
+		}
 		claims, error := extract(&state, "Synthetic policy.", []Chunk{{text = source, start = 41}})
-		testing.expect(t, fixture.calls == 2, "An empty extraction needs one complete-chunk recheck")
+		testing.expect(
+			t,
+			fixture.calls == 2,
+			"An empty extraction needs one complete-chunk recheck",
+		)
 		if mode == "recover" {
 			testing.expect(t, error == "" && len(claims) == 1, error)
-			if len(claims) != 1 { continue }
+			if len(claims) != 1 {continue}
 			prefix, _ := model.utf16_length("A heading.\r\n\r\n")
 			length, _ := model.utf16_length("Closing evidence 😀.")
-			testing.expect(t, claims[0].start == 41+prefix && claims[0].end == 41+prefix+length && claims[0].quote == "Closing evidence 😀.")
-		} else { testing.expect(t, error != "" && len(claims) == 0, "Unverified rechecks cannot contribute claims") }
+			testing.expect(
+				t,
+				claims[0].start == 41 + prefix &&
+				claims[0].end == 41 + prefix + length &&
+				claims[0].quote == "Closing evidence 😀.",
+			)
+		} else {testing.expect(
+				t,
+				error != "" && len(claims) == 0,
+				"Unverified rechecks cannot contribute claims",
+			)}
 	}
 }
 
 @(test)
-empty_recheck_respects_cancellation_transport_and_the_shared_retry_and_call_limits :: proc(t: ^testing.T) {
+empty_recheck_respects_cancellation_transport_and_the_shared_retry_and_call_limits :: proc(
+	t: ^testing.T,
+) {
 	arena: mem.Dynamic_Arena; mem.dynamic_arena_init(&arena); defer mem.dynamic_arena_destroy(&arena)
 	context.allocator = mem.dynamic_arena_allocator(&arena)
 	empty := `{"claims":[]}`
 	for mode in ([]string{"cancel", "transport", "call-limit", "quote-then-empty"}) {
-		fixture := Extraction_Replies{t = t, source = "Exact evidence.", budget = 4096, replies = []string{empty, empty}, retry_marker = "previous extraction returned no findings"}
-		if mode == "transport" { fixture.replies = fixture.replies[:1] }
-		if mode == "cancel" { fixture.cancel_on = 2 }
+		fixture := Extraction_Replies {
+			t            = t,
+			source       = "Exact evidence.",
+			budget       = 4096,
+			replies      = []string{empty, empty},
+			retry_marker = "previous extraction returned no findings",
+		}
+		if mode == "transport" {fixture.replies = fixture.replies[:1]}
+		if mode == "cancel" {fixture.cancel_on = 2}
 		if mode == "quote-then-empty" {
 			fixture.replies[0] = `{"claims":[{"claim":"A finding.","quote":"absent"}]}`
 			fixture.retry_marker = EXTRACT_CORRECTION
 		}
 		stopped: i32
-		state := State{options = {input_budget = fixture.budget, user_data = &fixture}, generate = extraction_reply, started = time.tick_now(), cancel = &stopped}
-		if mode == "call-limit" { state.calls = MAX_CALLS-1 }
+		state := State {
+			options = {input_budget = fixture.budget, user_data = &fixture},
+			generate = extraction_reply,
+			started = time.tick_now(),
+			cancel = &stopped,
+		}
+		if mode == "call-limit" {state.calls = MAX_CALLS - 1}
 		claims, error := extract(&state, "Synthetic policy.", []Chunk{{text = fixture.source}})
 		testing.expect(t, error != "" && len(claims) == 0, mode)
-		testing.expect(t, fixture.calls == (1 if mode == "call-limit" else 2), "Both recheck reasons share one retry")
-		if mode == "cancel" { testing.expect(t, strings.contains(error, "cancelled")) }
-		if mode == "transport" { testing.expect(t, error == "Unexpected correction request") }
-		if mode == "call-limit" { testing.expect(t, state.calls == MAX_CALLS && strings.contains(error, "128 model requests")) }
+		testing.expect(
+			t,
+			fixture.calls == (1 if mode == "call-limit" else 2),
+			"Both recheck reasons share one retry",
+		)
+		if mode == "cancel" {testing.expect(t, strings.contains(error, "cancelled"))}
+		if mode == "transport" {testing.expect(t, error == "Unexpected correction request")}
+		if mode ==
+		   "call-limit" {testing.expect(t, state.calls == MAX_CALLS && strings.contains(error, "128 model requests"))}
 	}
 }
 
 @(test)
-default_context_reserves_either_retry_and_retains_every_unicode_source_boundary :: proc(t: ^testing.T) {
+default_context_reserves_either_retry_and_retains_every_unicode_source_boundary :: proc(
+	t: ^testing.T,
+) {
 	arena: mem.Dynamic_Arena; mem.dynamic_arena_init(&arena); defer mem.dynamic_arena_destroy(&arena)
 	context.allocator = mem.dynamic_arena_allocator(&arena)
 	input := test_input()
-	input.source_text = strings.concatenate({strings.repeat("Evidence 😀 keeps its scope.\r\n\r\n", 300), "A final distinct procedure with qualifications."})
-	budget := 8192 - 8192/3 - 1024
-	state := State{input = input, options = {input_budget = budget}, started = time.tick_now()}
+	input.source_text = strings.concatenate(
+		{
+			strings.repeat("Evidence 😀 keeps its scope.\r\n\r\n", 300),
+			"A final distinct procedure with qualifications.",
+		},
+	)
+	budget := 8192 - 8192 / 3 - 1024
+	state := State {
+		input = input,
+		options = {input_budget = budget},
+		started = time.tick_now(),
+	}
 	system, system_error := instructions(input, EXTRACT)
 	testing.expect(t, system_error == "")
 	pieces, error := split_chunks(&state, extraction_reserve(system))
@@ -97,36 +162,55 @@ default_context_reserves_either_retry_and_retains_every_unicode_source_boundary 
 	for piece in pieces {
 		testing.expect(t, piece.start == end)
 		units, valid := model.utf16_length(piece.text)
-		testing.expect(t, valid && units == piece.end-piece.start)
+		testing.expect(t, valid && units == piece.end - piece.start)
 		for reason in ([]string{QUOTE_ABSENT, QUOTE_AMBIGUOUS}) {
 			testing.expect(t, fits(&state, correction_system(system, reason), chunk_input(piece)))
 		}
-		testing.expect(t, fits(&state, strings.concatenate({system, EXTRACT_EMPTY}), chunk_input(piece)))
+		testing.expect(
+			t,
+			fits(&state, strings.concatenate({system, EXTRACT_EMPTY}), chunk_input(piece)),
+		)
 		append(&joined, piece.text); end = piece.end
 	}
 	testing.expect(t, strings.join(joined[:], "") == input.source_text)
 }
 
 @(test)
-quote_correction_discards_the_entire_invalid_response_and_deduplicates_exact_spans :: proc(t: ^testing.T) {
+quote_correction_discards_the_entire_invalid_response_and_deduplicates_exact_spans :: proc(
+	t: ^testing.T,
+) {
 	arena: mem.Dynamic_Arena; mem.dynamic_arena_init(&arena); defer mem.dynamic_arena_destroy(&arena)
 	context.allocator = mem.dynamic_arena_allocator(&arena)
 	source := "Lead 😀.\r\n\r\nClosing evidence."
-	fixture := Extraction_Replies{t = t, source = source, budget = 4096, replies = []string{
-		`{"claims":[{"claim":"Discard this valid fragment too.","quote":"Lead 😀."},{"claim":"Bad finding.","quote":"absent"}]}`,
-		`{"claims":[{"claim":"Retain this finding.","quote":"Closing evidence."},{"claim":"Retain this finding.","quote":"Closing evidence."}]}`,
-	}}
-	state := State{options = {input_budget = fixture.budget, user_data = &fixture}, generate = extraction_reply, started = time.tick_now()}
+	fixture := Extraction_Replies {
+		t       = t,
+		source  = source,
+		budget  = 4096,
+		replies = []string {
+			`{"claims":[{"claim":"Discard this valid fragment too.","quote":"Lead 😀."},{"claim":"Bad finding.","quote":"absent"}]}`,
+			`{"claims":[{"claim":"Retain this finding.","quote":"Closing evidence."},{"claim":"Retain this finding.","quote":"Closing evidence."}]}`,
+		},
+	}
+	state := State {
+		options = {input_budget = fixture.budget, user_data = &fixture},
+		generate = extraction_reply,
+		started = time.tick_now(),
+	}
 	claims, error := extract(&state, "Synthetic policy.", []Chunk{{text = source, start = 19}})
 	testing.expect(t, error == "" && len(claims) == 1 && fixture.calls == 2, error)
-	if len(claims) != 1 { return }
+	if len(claims) != 1 {return}
 	prefix, _ := model.utf16_length("Lead 😀.\r\n\r\n")
-	testing.expect(t, claims[0].claim == "Retain this finding." && claims[0].quote == "Closing evidence.")
-	testing.expect(t, claims[0].start == 19+prefix && claims[0].end == 19+prefix+17)
+	testing.expect(
+		t,
+		claims[0].claim == "Retain this finding." && claims[0].quote == "Closing evidence.",
+	)
+	testing.expect(t, claims[0].start == 19 + prefix && claims[0].end == 19 + prefix + 17)
 }
 
 @(test)
-quote_correction_is_bounded_and_preserves_invalid_schema_cancel_and_call_guards :: proc(t: ^testing.T) {
+quote_correction_is_bounded_and_preserves_invalid_schema_cancel_and_call_guards :: proc(
+	t: ^testing.T,
+) {
 	arena: mem.Dynamic_Arena; mem.dynamic_arena_init(&arena); defer mem.dynamic_arena_destroy(&arena)
 	context.allocator = mem.dynamic_arena_allocator(&arena)
 	bad := `{"claims":[{"claim":"A finding.","quote":"absent"}]}`
@@ -134,20 +218,35 @@ quote_correction_is_bounded_and_preserves_invalid_schema_cancel_and_call_guards 
 	for mode in ([]string{"still-absent", "still-repeated", "invalid-json", "invalid-schema", "cancel", "call-limit", "transport"}) {
 		source := "Exact evidence."
 		first, second := bad, bad
-		if mode == "still-repeated" { source = "Exact evidence. Exact evidence."; first, second = good, good }
-		if mode == "invalid-json" { first = "{" }
-		if mode == "invalid-schema" { first = `{"claims":[{"claim":"A finding.","quote":"absent","unexpected":true}]}` }
-		fixture := Extraction_Replies{t = t, source = source, budget = 4096, replies = []string{first, second}}
+		if mode ==
+		   "still-repeated" {source = "Exact evidence. Exact evidence."; first, second = good, good}
+		if mode == "invalid-json" {first = "{"}
+		if mode ==
+		   "invalid-schema" {first = `{"claims":[{"claim":"A finding.","quote":"absent","unexpected":true}]}`}
+		fixture := Extraction_Replies {
+			t       = t,
+			source  = source,
+			budget  = 4096,
+			replies = []string{first, second},
+		}
 		stopped: i32
-		if mode == "cancel" { fixture.cancel_on = 2; fixture.replies[1] = good }
-		if mode == "transport" { fixture.replies = fixture.replies[:1] }
-		state := State{options = {input_budget = fixture.budget, user_data = &fixture}, generate = extraction_reply, started = time.tick_now(), cancel = &stopped}
-		if mode == "call-limit" { state.calls = MAX_CALLS-1 }
+		if mode == "cancel" {fixture.cancel_on = 2; fixture.replies[1] = good}
+		if mode == "transport" {fixture.replies = fixture.replies[:1]}
+		state := State {
+			options = {input_budget = fixture.budget, user_data = &fixture},
+			generate = extraction_reply,
+			started = time.tick_now(),
+			cancel = &stopped,
+		}
+		if mode == "call-limit" {state.calls = MAX_CALLS - 1}
 		claims, error := extract(&state, "Synthetic policy.", []Chunk{{text = source}})
-		expected := 1 if mode == "invalid-json" || mode == "invalid-schema" || mode == "call-limit" else 2
+		expected :=
+			1 if mode == "invalid-json" || mode == "invalid-schema" || mode == "call-limit" else 2
 		testing.expect(t, error != "" && len(claims) == 0 && fixture.calls == expected, mode)
-		if mode == "still-absent" { testing.expect(t, strings.contains(error, QUOTE_ABSENT) && strings.contains(error, "one correction")) }
-		if mode == "still-repeated" { testing.expect(t, strings.contains(error, QUOTE_AMBIGUOUS) && strings.contains(error, "one correction")) }
+		if mode ==
+		   "still-absent" {testing.expect(t, strings.contains(error, QUOTE_ABSENT) && strings.contains(error, "one correction"))}
+		if mode ==
+		   "still-repeated" {testing.expect(t, strings.contains(error, QUOTE_AMBIGUOUS) && strings.contains(error, "one correction"))}
 	}
 }
 
@@ -156,14 +255,21 @@ correction_context_reservation_preserves_every_source_scalar :: proc(t: ^testing
 	arena: mem.Dynamic_Arena; mem.dynamic_arena_init(&arena); defer mem.dynamic_arena_destroy(&arena)
 	context.allocator = mem.dynamic_arena_allocator(&arena)
 	source := strings.repeat("Caption 😀.\n\n", 70)
-	fixture := Extraction_Replies{t = t, budget = 1200}
-	state := State{input = {source_text = source}, options = {input_budget = fixture.budget}, started = time.tick_now()}
+	fixture := Extraction_Replies {
+		t      = t,
+		budget = 1200,
+	}
+	state := State {
+		input = {source_text = source},
+		options = {input_budget = fixture.budget},
+		started = time.tick_now(),
+	}
 	reserve := correction_system("Synthetic policy.", QUOTE_AMBIGUOUS)
 	pieces, error := split_chunks(&state, reserve)
 	testing.expect(t, error == "" && len(pieces) > 1, error)
 	joined := make([dynamic]string)
 	for piece in pieces {
-		for reason in ([]string{QUOTE_ABSENT, QUOTE_AMBIGUOUS}) { testing.expect(t, fits(&state, correction_system("Synthetic policy.", reason), chunk_input(piece))) }
+		for reason in ([]string{QUOTE_ABSENT, QUOTE_AMBIGUOUS}) {testing.expect(t, fits(&state, correction_system("Synthetic policy.", reason), chunk_input(piece)))}
 		append(&joined, piece.text)
 	}
 	testing.expect(t, strings.join(joined[:], "") == source)
