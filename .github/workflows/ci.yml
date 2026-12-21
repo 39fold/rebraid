@@ -62,6 +62,23 @@ jobs:
           grep -Eq ':709b1cf$' "$CI_WORK/reports/odin-version.log"
           echo "$CI_WORK/odin" >> "$GITHUB_PATH"
 
+      - name: Provision Wasm linker
+        run: |
+          mkdir -p "$CI_WORK/apt/lists/partial" "$CI_WORK/apt/cache/archives/partial" "$CI_WORK/apt/log" "$CI_WORK/llvm"
+          apt_options=(
+            -o "Dir::State::lists=$CI_WORK/apt/lists"
+            -o "Dir::Cache=$CI_WORK/apt/cache"
+            -o "Dir::Log=$CI_WORK/apt/log"
+          )
+          apt-get "${apt_options[@]}" update
+          (
+            cd "$CI_WORK/llvm"
+            apt-get "${apt_options[@]}" download lld-18
+            dpkg-deb --extract lld-18_*.deb .
+          )
+          "$CI_WORK/llvm/usr/lib/llvm-18/bin/wasm-ld" --version | tee "$CI_WORK/reports/wasm-ld-version.log"
+          echo "$CI_WORK/llvm/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+
       - name: Run native tests
         run:
           odin run build.odin -file -- test 2>&1 | tee
