@@ -12,7 +12,8 @@ are not implemented. See
 
 ## Build and open
 
-Use Odin revision `709b1cf`, including its Wasm linker. From the repository root:
+Use Odin revision `709b1cf` and ensure the LLVM `wasm-ld` linker is on `PATH`.
+From the repository root:
 
 ```sh
 odin run build.odin -file -- build

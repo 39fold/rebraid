@@ -35,6 +35,12 @@ CI verifies the official Odin archive's SHA-256 and revision. Update version,
 digest and revision guard together. Actions are SHA-pinned; checkout credentials
 are not retained. The token is read-only. CI deploys nothing.
 
+The Linux Odin archive needs a separate LLVM `wasm-ld` executable on `PATH`.
+CI downloads Ubuntu's `lld-18` through authenticated APT indexes and extracts
+it into the ignored workspace, using the runner's existing LLVM 18 libraries.
+APT lists, caches and logs stay in that workspace. The linker version is retained
+with the diagnostics, and its binary directory is added to later steps' `PATH`.
+
 Local Linux runners:
 
 ```sh
