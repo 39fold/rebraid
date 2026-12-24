@@ -469,6 +469,16 @@ const suggestions = query("suggestions", { kind: "source", itemId: source.id });
 const chosen = suggestions[0]; const lead = mutate("keep-lead", { a: chosen.a, b: chosen.b });
 assert.equal(query("connections").leads.length, 1); assert.equal(query("connections").leads[0].status, "tentative");
 const leadRevision = revision; mutate("keep-lead", { a: chosen.a, b: chosen.b }); assert.equal(revision, leadRevision);
+const changeNote = (expectedNote, note) => mutate("edit-lead-note", { leadId: lead.id, expectedNote, note });
+const fullNote = "😀".repeat(2000);
+assert.equal(changeNote("", fullNote).note, fullNote);
+assert.throws(() => changeNote(fullNote, fullNote + "!"), /8000/);
+assert.throws(() => changeNote("", "Stale edit"), /changed/);
+assert.throws(() => mutate("keep-lead", { a: chosen.b, b: chosen.a, note: "Different" }), /already saved/);
+assert.throws(() => mutate("edit-lead-note", { leadId: crypto.randomUUID(), expectedNote: "", note: "Missing" }), /no longer saved/);
+const savedNote = "Two sources.\nOne question.";
+assert.deepEqual(changeNote(fullNote, savedNote), { ...lead, note: savedNote });
+assert.equal(query("connections").leads.length, 1);
 assert.ok(query("connections").nodes.some(node => node.id === wiki.id));
 const question = "What does research say about knowledge?";
 const askCommand = command("ask", { question, inputBudget: 24000, expectedRevision: revision });
@@ -491,6 +501,7 @@ const backup = engine.exportArchive(); assert.ok(backup.length > 1024);
 assert.throws(() => engine.command({ op: "intake", injected: true }), /unsupported|unknown/i);
 const incomplete = await createEngine(wasm); assert.throws(() => incomplete.importArchive(backup.slice(0, 800)), /complete|damaged|backup/i);
 const restored = await createEngine(wasm); assert.equal(restored.importArchive(backup).id, vaultId); assert.deepEqual(restored.files(), files);
+assert.equal(restored.command({ op: "connections" }).result.leads[0].note, savedNote);
 const restarted = await createEngine(wasm); restarted.load(files, revision); assert.equal(restarted.command({ op: "status" }).result.total, query("status").total);
 const corrupt = new Map(files); const sourcePath = `sources/${source.id}/source.txt`; corrupt.set(sourcePath, toBase64(new TextEncoder().encode("Altered evidence")));
 assert.throws(() => restarted.load(corrupt, revision), /integrity/); restarted.load(files, revision);
@@ -979,15 +990,89 @@ test("rendered possible Wiki connections keep and remove without changing map ge
     frame.contentWindow.__connectionsReload=true;frame.contentWindow.location.hash="#connections";frame.contentWindow.location.reload();
     await waitFor(()=>!frame.contentWindow.__connectionsReload&&app()?.querySelector("h1")?.textContent==="Connections"&&app().querySelector("line[data-connection=possible_connection]"));
     click("Zoom in");const svg=app().querySelector("svg.graph"),view=svg.getAttribute("viewBox"),positions=[...svg.querySelectorAll("circle")].map(node=>[node.getAttribute("cx"),node.getAttribute("cy")]);
+    const radii = () => [...svg.querySelectorAll("circle:not(.suggestion-ring)")].map(node => Number(node.getAttribute("r")));
+    const rings = () => [...svg.querySelectorAll(".suggestion-ring")].filter(node => Number(node.getAttribute("r")) > 0);
+    const originalRadii = radii();
+    assert.equal(rings().length, 2);
+    assert.ok(originalRadii.every(radius => radius === 5));
+    // Exercise our forced-colours cascade even on a standard-colour test host.
+    const forced = [...app().styleSheets[0].cssRules]
+      .flatMap(rule => [...(rule.cssRules ?? [])])
+      .find(rule => rule.media?.mediaText.includes("forced-colors"));
+    assert.ok(forced, "Missing forced-colours styles");
+    const media = forced.media.mediaText;
+    try {
+      forced.media.mediaText = "all";
+      for (const ring of rings()) {
+        const style = frame.contentWindow.getComputedStyle(ring);
+        assert.equal(style.fill, "none", "Suggestion rings must stay hollow");
+        assert.ok(style.stroke !== "none", "Suggestion rings need a visible outline");
+      }
+    } finally { forced.media.mediaText = media; }
     const card=app().querySelector('section[aria-label="Possible Wiki connections"] article');
     const keep=[...card.querySelectorAll("button")].find(node=>node.textContent==="Keep lead");keep.focus();keep.click();
     await waitFor(()=>app().querySelector("line[data-connection=tentative_lead]")&&card.parentElement.getAttribute("aria-label")==="Kept leads");
     const remove=[...card.querySelectorAll("button")].find(node=>node.textContent==="Remove lead");assert.equal(app().activeElement,remove);
+    assert.equal(rings().length, 0);
+    assert.equal(radii().filter((radius, index) => radius > originalRadii[index]).length, 2);
+    assert.ok(svg.querySelector("title").textContent.includes("connected page"));
     assert.equal(svg.getAttribute("viewBox"),view);assert.ok(app().querySelector("details").textContent.includes("tentative lead"));
+    const annotate=[...card.querySelectorAll("button")].find(node=>node.textContent==="Add note");
+    annotate.focus();annotate.click();
+    const noteInput=()=>app().querySelector("dialog[open] textarea");
+    assertFocus(noteInput(),"Focus the note editor");
+    app().querySelector("dialog .toolbar button:last-child").click();
+    assertFocus(annotate,"Cancelling returns to the note button");
+    annotate.click();
+    fill("Lead note","😀".repeat(2001));click("Save note");
+    await waitFor(()=>app().getElementById("dialog-error").textContent.includes("8000"));
+    assert.equal(noteInput().value,"😀".repeat(2001));
+    const note="Forest carbon\nCompare <soil> & storage.";
+    fill("Lead note",note);click("Save note");
+    await waitFor(()=>annotate.textContent==="Edit note"&&!noteInput());
+    assertFocus(annotate,"Return to the saved note");
+    assert.equal(card.querySelector(".lead-explanation").textContent,note);
+    assert.ok(app().querySelector("details").textContent.includes(note));
+    annotate.click();assert.equal(noteInput().value,note);
+    fill("Lead note","");click("Save note");
+    await waitFor(()=>annotate.textContent==="Add note"&&!noteInput());
+    assert.ok(!app().querySelector("details").textContent.includes(note));
+    assert.equal(svg.getAttribute("viewBox"),view);
+    remove.focus();
     remove.click();await waitFor(()=>!card.isConnected&&!app().querySelector("line[data-connection=tentative_lead]"));
     assert.equal(app().activeElement,app().getElementById("content"),"Removing the only lead returns focus to its contextual view");
     assert.equal(svg.getAttribute("viewBox"),view);assert.deepEqual([...svg.querySelectorAll("circle")].map(node=>[node.getAttribute("cx"),node.getAttribute("cy")]),positions);
+    assert.deepEqual(radii(), originalRadii);
     assert.ok(!app().querySelector("details").textContent.includes("tentative lead"));
+    const reloadConnections=async selector=>{
+      frame.contentWindow.__connectionsReload=true;frame.contentWindow.location.reload();
+      await waitFor(()=>!frame.contentWindow.__connectionsReload&&app()?.querySelector(selector),"Reload connections");
+    };
+    await reloadConnections('section[aria-label="Possible Wiki connections"] article');
+    click("Keep with note");fill("Lead note",note);click("Keep lead and note");
+    const keptNote='section[aria-label="Kept leads"] article .lead-explanation';
+    await waitFor(()=>app().querySelector(keptNote)?.textContent===note);
+    await reloadConnections(keptNote);
+    assert.equal(app().querySelector(keptNote).textContent,note);
+    assert.ok(app().querySelector("details").textContent.includes(note));
+
+    // The first conflict reloads the worker, but the card still shows the old note.
+    snapshot = await store.snapshot();
+    engine.load(snapshot.files, snapshot.revision);
+    const [lead] = engine.command({op:"connections"}).result.leads;
+    const newer = "New observations from another tab.";
+    await mutate("edit-lead-note", {leadId: lead.id, expectedNote: note, note: newer});
+    const revision = (await store.snapshot()).revision;
+    for (const message of ["Another tab changed", "This note changed"]) {
+      click("Remove lead");
+      await waitFor(() => app().getElementById("notice").textContent.includes(message), message);
+      assert.equal(app().querySelector(keptNote).textContent, note);
+      assert.equal((await store.snapshot()).revision, revision);
+      click("Dismiss error");
+    }
+    await reloadConnections(keptNote);
+    assert.equal(app().querySelector(keptNote).textContent, newer);
+    click("Remove lead");await waitFor(()=>!app().querySelector(keptNote));
   } finally{store.close();}
 });
 

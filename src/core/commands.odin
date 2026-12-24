@@ -137,8 +137,10 @@ run :: proc(state: ^State, raw: string) -> string {
 		keys = join(keys, "|kind|itemId")
 	case "keep-lead":
 		keys = join(keys, "|a|b|note")
+	case "edit-lead-note":
+		keys = join(keys, "|leadId|expectedNote|note")
 	case "remove-lead":
-		keys = join(keys, "|leadId")
+		keys = join(keys, "|leadId|expectedNote")
 	case "compile":
 		keys = join(
 			keys,
@@ -206,8 +208,8 @@ run :: proc(state: ^State, raw: string) -> string {
 		result = suggestions(state, loaded, command)
 	case "keep-lead":
 		result = keep_lead(state, loaded, command)
-	case "remove-lead":
-		result = remove_lead(state, loaded, command)
+	case "edit-lead-note", "remove-lead":
+		result = change_saved_lead(state, loaded, command)
 	case "connections":
 		result = connections(state, loaded)
 	case "compile":

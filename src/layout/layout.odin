@@ -13,6 +13,7 @@ Vec2 :: struct {
 }
 Edge :: struct {
 	a, b: int,
+	overlap: f64,
 }
 State :: struct {
 	positions:                                  [MAX_NODES]Vec2,
@@ -32,17 +33,12 @@ reset :: proc "contextless" (state: ^State, count: int) -> bool {
 	state.node_count = count
 	state.alpha = 1
 	state.active = count > 1
-	columns := 1
-	for columns * columns < count {columns += 1}
-	rows := (count + columns - 1) / columns
 	for i in 0 ..< count {
-		// Small deterministic offsets break exact grid symmetry without jittering on a redraw.
-		state.positions[i] = {
-			(f64(i % columns) - f64(columns - 1) / 2) * 85 + f64(i % 3 - 1) * 3,
-			(f64(i / columns) - f64(rows - 1) / 2) * 85 + f64(i % 5 - 2) * 2,
-		}
+		// A golden-angle spiral avoids suggesting rows or columns of related pages.
+		angle := f64(i) * 2.399963229728653
+		radius := 48 * math.sqrt(f64(i))
+		state.positions[i] = {radius * math.cos(angle), radius * math.sin(angle)}
 	}
-	if count == 1 {state.positions[0] = {}}
 	return true
 }
 
@@ -56,15 +52,16 @@ reheat :: proc "contextless" (state: ^State) {
 // Physics treats direction/type as rendering semantics, never as factual strength.
 // Parallel semantic relationships share one spring; self-links need no spring.
 @(require_results)
-add_edge :: proc "contextless" (state: ^State, a, b: int) -> bool {
+add_edge :: proc "contextless" (state: ^State, a, b: int, overlap: f64 = 0) -> bool {
 	if a < 0 || b < 0 || a >= state.node_count || b >= state.node_count {return false}
+	if !(overlap >= 0 && overlap <= 1) {return false}
 	if a == b {return true}
 	first, last := min(a, b), max(a, b)
 	for i in 0 ..< state.edge_count {
 		if state.edges[i].a == first && state.edges[i].b == last {return true}
 	}
 	if state.edge_count >= MAX_EDGES {return false}
-	state.edges[state.edge_count] = {first, last}
+	state.edges[state.edge_count] = {first, last, overlap}
 	state.edge_count += 1
 	reheat(state)
 	return true
@@ -108,7 +105,7 @@ step :: proc "contextless" (state: ^State) -> f64 {
 				distance2 = dx * dx + dy * dy
 			}
 			distance := math.sqrt(distance2)
-			strength := min(4500.0 / max(distance2, 64.0), 20.0)
+			strength := min(8000.0 / max(distance2, 64.0), 20.0)
 			if distance < 52 {strength += (52 - distance) * 0.25}
 			amount := strength * state.alpha / distance
 			fx, fy := dx * amount, dy * amount
@@ -124,7 +121,9 @@ step :: proc "contextless" (state: ^State) -> f64 {
 		dy := state.positions[edge.b].y - state.positions[edge.a].y
 		distance := math.sqrt(dx * dx + dy * dy)
 		if distance < 0.000001 {continue}
-		amount := clamp((distance - 115) * 0.025, -25.0, 25.0) * state.alpha / distance
+		length := 118 - 80 * edge.overlap
+		stiffness := 0.055 + 0.08 * edge.overlap
+		amount := clamp((distance - length) * stiffness, -25.0, 25.0) * state.alpha / distance
 		fx, fy := dx * amount, dy * amount
 		forces[edge.a].x += fx
 		forces[edge.a].y += fy
@@ -161,7 +160,7 @@ step :: proc "contextless" (state: ^State) -> f64 {
 	}
 	if free_count > 0 {energy /= f64(free_count)}
 	state.ticks += 1
-	state.alpha *= 0.985
+	state.alpha *= 0.992
 	if energy < 0.0025 {state.quiet_ticks += 1} else {state.quiet_ticks = 0}
 	if state.quiet_ticks >= 20 || state.ticks >= MAX_TICKS {
 		state.active = false

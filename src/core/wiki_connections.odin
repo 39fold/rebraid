@@ -39,6 +39,26 @@ hint_terms :: proc(raw: string) -> []string {
 	slice.sort(result[:]); return result[:]
 }
 
+// Sørensen–Dice overlap of two sorted sets of distinct passage terms.
+// A short quotation and a long one can share words without being nearly identical.
+passage_overlap :: proc(a, b: string) -> f64 {
+	left, right := hint_terms(a), hint_terms(b)
+	if len(left) == 0 || len(right) == 0 {return 0}
+	i, j, shared := 0, 0, 0
+	for i < len(left) && j < len(right) {
+		if left[i] < right[j] {
+			i += 1
+		} else if left[i] > right[j] {
+			j += 1
+		} else {
+			i += 1
+			j += 1
+			shared += 1
+		}
+	}
+	return 2 * f64(shared) / f64(len(left) + len(right))
+}
+
 wiki_suggestions :: proc(
 	state: ^State,
 	loaded: View,

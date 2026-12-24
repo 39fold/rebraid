@@ -35,21 +35,26 @@ files directly with `file:` does not support the worker workflow.
 
 ## Use your library
 
-1. **Add source**: paste text or choose `.txt`, `.md`, `.markdown`, `.vtt` or `.srt`,
-   up to 512 KiB. Caption originals and supplied timing are retained.
-2. Compare suggested source passages. **Keep lead** saves a tentative connection,
-   without publishing a Wiki relationship.
+1. **Add source**: paste text or choose `.txt`, `.md`, `.markdown`, `.vtt` or
+   `.srt`, up to 512 KiB. Caption originals and supplied timing are retained.
+2. Compare passages. **Keep lead** saves a tentative connection. **Keep with
+   note** also saves your reasoning. Add or edit notes in **Connections**.
+   Backups include these notes.
 3. Select text and **Use a passage**, or explicitly **Prepare Wiki pages** with
    your configured assistant.
 4. Review proposals. Edits and Include/Leave out choices autosave; wait for
-   **Draft saved** before closing. **Include all** selects every change, keeping edits;
-   **Publish selected** confirms the exact saved count.
+   **Draft saved** before closing. **Include all** selects every change, keeping
+   edits; **Publish selected** confirms the exact saved count.
 5. **Ask** reviewed pages, inspect the cited evidence, then explicitly save a
-   finding or propose a Wiki brief. Temporary answers are not saved automatically.
+   finding or propose a Wiki brief. Temporary answers are not saved
+   automatically.
 
-**Compare saved draft** retains conflicting input; **Settings → Publication
-history** offers guarded undo. **Connections** includes isolated pages and
-distinguishes tentative/published links. Check meaning and coverage before approval.
+Use **Compare saved draft** to resolve conflicts and **Settings → Publication
+history** to undo a publication.
+
+In **Connections**, larger dots have more neighbours through kept leads or
+published links. Rings and dotted lines mark suggestions. Shared wording pulls
+paired passages closer. Check the evidence before drawing conclusions.
 
 ## Save and restore
 
