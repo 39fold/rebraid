@@ -50,6 +50,50 @@ transcript_test_input :: proc(raw := TRANSCRIPT_FIXTURE) -> json.Object {
 }
 
 @(test)
+youtube_url_lists_validate_before_discovery :: proc(t: ^testing.T) {
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
+	state: State
+	init(&state)
+	defer destroy(&state)
+	first :: "https://youtu.be/dQw4w9WgXcQ"
+	second :: "https://www.youtube.com/watch?v=D4uBfIe7SzA"
+	playlist :: "https://www.youtube.com/playlist?list=PL123"
+	command := obj()
+	command["op"] = "youtube-inputs"
+	command["inputUrls"] = first + ", " + second + "&list=PL123;\r\n https://youtube.com/shorts/dQw4w9WgXcQ ;"
+	reply, _ := object(run(&state, encode(command)))
+	items, _ := reply["result"].(json.Array)
+	testing.expect(t, len(items) == 2)
+	if len(items) == 2 {
+		testing.expect(t, text(items[0].(json.Object)["url"]) == "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+		testing.expect(t, text(items[1].(json.Object)["url"]) == second)
+	}
+	command["inputUrls"] = playlist
+	reply, _ = object(run(&state, encode(command)))
+	items, _ = reply["result"].(json.Array)
+	testing.expect(t, len(items) == 1 && text(items[0].(json.Object)["kind"]) == "playlist")
+
+	list := strings.builder_make()
+	for i in 0 ..< 100 {fmt.sbprintf(&list, "https://youtu.be/%011d\n", i)}
+	command["inputUrls"] = strings.to_string(list)
+	reply, _ = object(run(&state, encode(command)))
+	items, _ = reply["result"].(json.Array)
+	testing.expect(t, len(items) == 100)
+	for raw in ([]string{
+		" , ;\n", first + ";https://invalid.example", first + "," + playlist,
+		playlist + "\n" + second, join(strings.to_string(list), first),
+	}) {
+		command["inputUrls"] = raw
+		reply, _ = object(run(&state, encode(command)))
+		testing.expect(t, !reply["ok"].(bool) && len(text(reply["error"])) > 0)
+	}
+	testing.expect(t, len(state.files) == 0 && state.pending == "" && state.revision == 0)
+}
+
+@(test)
 caption_preflight_is_read_only_and_refuses_malformed_input_without_a_pending_plan :: proc(
 	t: ^testing.T,
 ) {

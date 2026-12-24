@@ -209,10 +209,10 @@ retrieve :: proc(server: ^Server, method, raw: string) -> Response {
 	   len(bytes) >
 		   captions.MAX_BYTES {return failure(422, "Cannot read the complete local caption file")}
 	parsed, caption_error := captions.parse(string(bytes), "vtt")
-	if caption_error != "" ||
-	   parsed.language != "" &&
-		   parsed.language !=
-			   language {return failure(422, "The local caption file has invalid timing, text or language")}
+	if caption_error != "" {return failure(422, caption_error)}
+	if parsed.language != "" && parsed.language != language {
+		return failure(422, "The caption header does not match the requested language")
+	}
 	original, _ := base64.encode(bytes)
 	return encoded_response(200, struct {
 		ok:     bool,

@@ -765,8 +765,9 @@ const click = text => {
   const control = [...app().querySelectorAll("button")].find(node=>node.textContent===text&&!node.disabled);
   assert.ok(control,"Missing enabled button: "+text);control.click();
 };
+const labelledField = label => [...app().querySelectorAll("label")].find(node => node.textContent === label)?.control;
 const fill = (label,value) => {
-  const title = [...app().querySelectorAll("label")].find(node=>node.textContent===label),control=app().getElementById(title?.htmlFor);
+  const control = labelledField(label);
   assert.ok(control,"Missing input: "+label);control.value=value;control.dispatchEvent(new frame.contentWindow.Event("input",{bubbles:true}));
 };
 const assertFocus = (expected,step) => {
@@ -801,6 +802,63 @@ test("rendered intake, review, publication, reload and complete isolated-page gr
   await waitFor(()=>app().querySelector("h1")?.textContent==="Connections");
   assert.ok(app().querySelector("details")?.textContent.includes("Rendered knowledge"));
   assert.ok(app().documentElement.scrollWidth<=frame.contentWindow.innerWidth+1,"Horizontal overflow");
+});
+
+test("pasted YouTube URLs are validated together and only selected videos are imported", async () => {
+  const win = frame.contentWindow, fetcher = win.fetch, confirm = win.confirm;
+  const ids = ["dQw4w9WgXcQ", "D4uBfIe7SzA", "q90cWKfItQU"];
+  const links = ids.map(id => "https://youtu.be/" + id);
+  const discovered = [], captured = [];
+  let sessions = 0;
+  const reply = result => new Response(JSON.stringify({ ok: true, result }));
+  win.fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path === "/api/local/session") {
+      sessions++;
+      return reply({ token: "a".repeat(64), formatVersion: 1 });
+    }
+    const { inputUrl } = JSON.parse(options.body);
+    const id = new URL(inputUrl).searchParams.get("v");
+    if (path === "/api/local/discover") {
+      discovered.push(inputUrl);
+      if (id === ids[1]) return new Response(JSON.stringify({ ok: false, error: "No captions", code: "VIDEO_FAILED" }), { status: 422 });
+      return reply({ metadata: JSON.stringify({ id, title: "Video " + id, requested_subtitles: { en: { ext: "vtt" } } }) });
+    }
+    if (path === "/api/local/capture") {
+      captured.push(id);
+      return new Response(JSON.stringify({ ok: false, error: "Synthetic capture failure", code: "VIDEO_FAILED" }), { status: 502 });
+    }
+    throw Error("Unexpected helper request");
+  };
+  try {
+    click("Add source");
+    const section = app().querySelector("dialog details");
+    section.open = true;
+    const status = app().querySelector("[aria-label='Video import progress'] [role=status]");
+    fill("YouTube URLs", links[0] + ", invalid");
+    fill("Caption language", "en");
+    click("Find transcripts");
+    await waitFor(() => status.textContent.includes("URL 2"));
+    assert.equal(sessions, 0);
+    fill("YouTube URLs", links[0] + ", " + links[1] + "; " + links[2] + "\nhttps://youtube.com/shorts/" + ids[0]);
+    click("Find transcripts");
+    await waitFor(() => status.textContent.includes("2 ready to import, 1 unavailable"));
+    assert.equal(sessions, 1);
+    assert.deepEqual(discovered, ids.map(id => "https://www.youtube.com/watch?v=" + id));
+    assert.ok(section.textContent.includes("No captions"));
+    assert.equal(captured.length, 0);
+    const choices = section.querySelectorAll("input[type=checkbox]");
+    assert.equal(choices.length, 2);
+    choices[0].click();
+    click("Import captions from 1 video");
+    await waitFor(() => status.textContent.includes("1 failed") && !labelledField("YouTube URLs").disabled);
+    assert.deepEqual(captured, [ids[2]]);
+    assert.ok(status.textContent.includes("Retrieving captions — Synthetic capture failure"));
+    fill("YouTube URLs", links[0]);
+    assert.equal(section.querySelectorAll("input[type=checkbox]").length, 0);
+    win.confirm = () => true;
+    app().getElementById("close-dialog").click();
+  } finally { win.fetch = fetcher; win.confirm = confirm; }
 });
 
 test("rendered assistant failure persists through toast expiry and navigation, with explicit retry and setup", async () => {
@@ -1386,7 +1444,7 @@ test("URL caption import binds Odin metadata, preserves timing, cache, reload an
   mutate("init", { vaultId });
   const inputUrl = "https://youtu.be/dQw4w9WgXcQ", language = "en";
   const metadata = JSON.stringify({ id: "dQw4w9WgXcQ", title: "URL evidence 😀", requested_subtitles: { en: { ext: "vtt", url: "https://captions.example/en" } }, subtitles: { en: [{ ext: "vtt", url: "https://captions.example/en" }] } });
-  const raw = "WEBVTT\r\nLanguage: en\r\n\r\n00:00:01.125 --> 00:00:04.500\r\nAlpha 😀.\r\n\r\n00:00:02.500 --> 00:00:05.000\r\nAlpha 😀.\r\n";
+  const raw = "WEBVTT\r\nKind: captions\r\nLanguage: en\r\n\r\n00:00:01.125 --> 00:00:04.500\r\n \r\nAlpha 😀.\r\n\r\n00:00:02.500 --> 00:00:05.000\r\nAlpha 😀.\r\n \r\n";
   const input = { inputUrl, language, metadata, fileName: "dQw4w9WgXcQ.en.vtt", original: toBase64(new TextEncoder().encode(raw)) };
   const saved = mutate("youtube-capture", input), oldRevision = revision;
   mutate("youtube-capture", input); assert.equal(oldRevision, revision);
@@ -1436,9 +1494,37 @@ test("URL caption import binds Odin metadata, preserves timing, cache, reload an
   assert.equal(item.body, "Alpha 😀.\n\nAlpha 😀."); assert.equal(item.transcripts[0].captionOrigin, "manual");
   const timing = restored.command({ op: "transcript", sourceHash: saved.id, transcriptId: item.transcripts[0].id }).result;
   assert.equal(timing.cues[0].startMs, 1125); assert.equal(timing.cues[1].startMs, 2500);
+  assert.equal(timing.cues[0].payload, " \nAlpha 😀.");
   const restoredPage = restored.command({ op: "item", kind: "page", itemId: page.id }).result;
   assert.deepEqual(restoredPage.citations, page.citations);
   assert.equal(new TextDecoder().decode(fromBase64(restored.files().get(`sources/${saved.id}/originals/${item.originals[0].hash}.bin`))), raw);
+});
+
+test("failed imports report the stage and reason in the batch summary", async () => {
+  const { importVideos, importSummary } = await import("../video.js");
+  const videos = [{}, {}, {}];
+  const operations = {
+    signal: new AbortController().signal,
+    cached: async () => null,
+    capture: async () => { throw Error("No captions available"); },
+  };
+  let result = await importVideos(videos, operations);
+  const summary = importSummary(videos, result, false);
+  assert.ok(summary.startsWith("Import failed: 0 saved or already in library, 3 failed, 0 not started."));
+  assert.equal(summary.split("Retrieving captions — No captions available").length, 2);
+  result = await importVideos(videos, {
+    ...operations,
+    cached: async video => {
+      if (video === videos[0]) throw Error("Revision changed");
+      return null;
+    },
+    capture: async () => ({}),
+    save: async video => { if (video === videos[1]) throw Error("Storage full"); },
+  });
+  assert.ok(importSummary(videos, result, false).includes("Checking saved captions — Revision changed"));
+  assert.ok(importSummary(videos, result, false).includes("Check each video"));
+  assert.equal(videos[1].error, "Checking evidence and saving — Storage full");
+  assert.equal(videos[2].error, undefined);
 });
 
 test("URL batches preserve partial completion, explicit retry and cancel after durable save", async () => {
@@ -1500,11 +1586,11 @@ test("Odin caption-language validation is bounded and needs no library or networ
 
 test("rendered local-helper instructions preserve drafts, visible Stop and file fallback", async () => {
   click("Add source"); fill("Title", "Unsaved notes"); fill("Source text", "Keep this draft while finding video captions.");
-  const section = [...app().querySelectorAll("details")].find(node => node.querySelector("summary")?.textContent === "From a YouTube video or playlist"); section.open = true;
+  const section = [...app().querySelectorAll("details")].find(node => node.querySelector("summary")?.textContent === "From YouTube videos or a playlist"); section.open = true;
   const setup = [...section.querySelectorAll("details")].find(node => node.querySelector("summary")?.textContent === "Local video import (optional)");
   const input = label => app().getElementById([...app().querySelectorAll("label")].find(node => node.textContent === label)?.htmlFor);
   assert.equal(app().querySelectorAll("input[type=password]").length, 0); assert.ok(!input("Relay address"));
-  fill("YouTube URL", "https://youtu.be/dQw4w9WgXcQ"); fill("Caption language", "en");
+  fill("YouTube URLs", "https://youtu.be/dQw4w9WgXcQ"); fill("Caption language", "en");
   const originalFetch = frame.contentWindow.fetch; let sessionRequested = false;
   frame.contentWindow.fetch = (url, options) => String(url).endsWith("/api/local/session") ? new Promise((resolve, reject) => { sessionRequested = true; options.signal.addEventListener("abort", () => reject(new frame.contentWindow.DOMException("Stopped", "AbortError")), { once: true }); }) : originalFetch(url, options);
   try {
@@ -1527,7 +1613,7 @@ test("rendered local-helper instructions preserve drafts, visible Stop and file 
     await waitFor(() => app().querySelector("[aria-label='Video import progress']")?.textContent.includes("Synthetic YouTube caption retrieval failed") && [...app().querySelectorAll("button")].some(node => node.textContent === "Try again" && !node.disabled));
     assert.equal(sessions, 1); assert.equal(discoveries, 1); assert.ok(!setup.open, "A running helper's retrieval error must not open installation instructions");
     const find = [...app().querySelectorAll("button")].find(node => node.textContent === "Try again"), statusId = find.getAttribute("aria-describedby");
-    assert.equal(input("YouTube URL").getAttribute("aria-describedby"), statusId); assert.ok(app().getElementById(statusId).textContent.includes("Synthetic YouTube")); assert.equal(app().activeElement, find);
+    assert.ok(input("YouTube URLs").getAttribute("aria-describedby").split(" ").includes(statusId)); assert.ok(app().getElementById(statusId).textContent.includes("Synthetic YouTube")); assert.equal(app().activeElement, find);
     failureCode = "IMPORTER_STOPPED"; click("Try again");
     await waitFor(() => discoveries === 2 && !find.disabled); assert.ok(!setup.open, "A post-session importer failure must not open setup");
     setup.open = true; click("Try again");
@@ -1754,13 +1840,13 @@ test("video capture conflict with a replacement library releases the dialog and 
   try {
     click("Add source"); fill("Source text", "Keep this text");
     app().querySelector("dialog details").open = true;
-    fill("YouTube URL", "https://youtu.be/dQw4w9WgXcQ"); fill("Caption language", "en");
+    fill("YouTube URLs", "https://youtu.be/dQw4w9WgXcQ"); fill("Caption language", "en");
     click("Find transcripts");
     const control = title => [...app().querySelectorAll("dialog button")].find(node => node.textContent === title);
     await waitFor(() => control("Import captions from 1 video") && !control("Import captions from 1 video").disabled);
     click("Import captions from 1 video");
     await waitFor(() => conflict && app().querySelector("[aria-label='Video import progress']").textContent.includes("library changed"));
-    const input = app().querySelector("dialog textarea");
+    const input = labelledField("Source text");
     assert.equal(input.value, "Keep this text"); assert.ok(!input.disabled);
     assert.ok(control("Find transcripts").disabled && control("Retry 1 failed").disabled);
     assertFocus(app().getElementById("close-dialog"), "Return to the available close control");
@@ -1785,7 +1871,7 @@ test("rendered missing receipt releases the original form without resubmission",
   };
   try {
     click("Add source"); fill("Title", "Unknown outcome"); fill("Source text", "Keep this text");
-    const input = app().querySelector("dialog textarea");
+    const input = labelledField("Source text");
     click("Add to library");
     await waitFor(() => app().querySelector("dialog [role=alert] button"));
     assert.ok(input.disabled);

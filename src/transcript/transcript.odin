@@ -194,6 +194,19 @@ payload_text :: proc(cue: ^Cue, format: string) -> string {
 	return ""
 }
 
+vtt_metadata :: proc(line: string) -> bool {
+	return line == "NOTE" || strings.has_prefix(line, "NOTE ") ||
+	       strings.has_prefix(line, "NOTE\t") || line == "STYLE" || line == "REGION"
+}
+
+// A space-only row can be part of a rolling WebVTT caption. Keep accepting
+// older files that used whitespace before the next cue (with or without an ID).
+vtt_block_start :: proc(lines: []string) -> bool {
+	if len(lines) == 0 || lines[0] == "" {return false}
+	return vtt_metadata(lines[0]) || strings.contains(lines[0], "-->") ||
+	       len(lines) > 1 && strings.contains(lines[1], "-->")
+}
+
 parse :: proc(original, format: string) -> (result: Transcript, error: string) {
 	if format != "vtt" && format != "srt" {return {}, "Choose a VTT or SRT caption file"}
 	if len(original) == 0 ||
@@ -236,14 +249,13 @@ parse :: proc(original, format: string) -> (result: Transcript, error: string) {
 		for line < len(lines) && strings.trim_space(lines[line]) == "" {line += 1}
 		if line >= len(lines) {break}
 		first := line
-		for line < len(lines) && strings.trim_space(lines[line]) != "" {line += 1}
+		for line < len(lines) && lines[line] != "" {
+			if strings.trim_space(lines[line]) == "" &&
+			   (format == "srt" || vtt_block_start(lines[line + 1:])) {break}
+			line += 1
+		}
 		block := lines[first:line]
-		if format == "vtt" &&
-		   (block[0] == "NOTE" ||
-				   strings.has_prefix(block[0], "NOTE ") ||
-				   strings.has_prefix(block[0], "NOTE\t") ||
-				   block[0] == "STYLE" ||
-				   block[0] == "REGION") {continue}
+		if format == "vtt" && vtt_metadata(block[0]) {continue}
 		at := 0
 		cue: Cue
 		if !strings.contains(block[0], "-->") {

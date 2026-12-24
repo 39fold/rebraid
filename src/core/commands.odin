@@ -111,6 +111,8 @@ run :: proc(state: ^State, raw: string) -> string {
 		keys = join(keys, "|title|fileName|original|sourceUrl|language|captionOrigin")
 	case "youtube-language":
 		keys = join(keys, "|language")
+	case "youtube-inputs":
+		keys = join(keys, "|inputUrls")
 	case "youtube-input", "youtube-cache":
 		keys = join(keys, "|inputUrl|language")
 	case "youtube-playlist", "youtube-video":
@@ -164,6 +166,7 @@ run :: proc(state: ^State, raw: string) -> string {
 	   "abort" {delete(state.pending, state.allocator); state.pending = ""; return encode(success(true))}
 	if op == "init" {return encode(initialize(state, command))}
 	if op == "inspect-intake" {return encode(inspect_intake(command))}
+	if op == "youtube-inputs" {return encode(youtube_inputs(text(command["inputUrls"])))}
 	if op == "youtube-input" ||
 	   op == "youtube-playlist" ||
 	   op == "youtube-video" ||

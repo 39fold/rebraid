@@ -69,7 +69,7 @@ export async function importVideos(videos, { capture, cached, save, signal, upda
       video.status = "Saved"; video.saved = true; delete video.error;
     } catch (error) {
       if (signal.aborted && error.name === "AbortError") { video.status = "Not started"; update(video); break; }
-      video.error = error.message;
+      video.error = `${video.status} — ${error.message}`;
       if (error.code === "UNRESOLVED") { video.status = "Save unknown"; update(video); break; }
       video.status = "Failed";
       // A lost worker is terminal. Its durable outcome must be checked after reload.
@@ -78,6 +78,17 @@ export async function importVideos(videos, { capture, cached, save, signal, upda
     update(video);
   }
   return { saved: videos.filter(video => video.saved).length, failed: videos.filter(video => video.status === "Failed").length, remaining: videos.filter(video => !video.saved && video.status !== "Failed").length };
+}
+
+export function importSummary(videos, result, stopped) {
+  const { saved, failed, remaining } = result;
+  const heading = stopped ? "Stopped importing" : failed && !saved ? "Import failed" : "Finished";
+  const counts = `${saved} saved or already in library, ${failed} failed, ${remaining} not started.`;
+  const summary = `${heading}: ${counts}`;
+  if (!failed) return summary;
+  const errors = new Set(videos.filter(video => video.status === "Failed").map(video => video.error));
+  const [first] = errors;
+  return errors.size === 1 ? `${summary} ${first}` : `${summary} Check each video for details. First error: ${first}`;
 }
 
 // A separate origin can return evidence, never library operation headers.
