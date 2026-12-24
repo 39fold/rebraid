@@ -78,9 +78,9 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-browser_timeout=${SOURCEGROVE_BROWSER_TIMEOUT_SECONDS:-240}
+browser_timeout=${REBRAID_BROWSER_TIMEOUT_SECONDS:-240}
 if [[ ! "$browser_timeout" =~ ^[1-9][0-9]{0,2}$ ]] || ((browser_timeout > 240)); then
-  echo 'SOURCEGROVE_BROWSER_TIMEOUT_SECONDS must be an integer from 1 to 240.' >&2
+  echo 'REBRAID_BROWSER_TIMEOUT_SECONDS must be an integer from 1 to 240.' >&2
   exit 1
 fi
 
@@ -98,11 +98,11 @@ profile="$run_work/profile"
 "$chrome" --version | tee "$report/chrome-version.log"
 "$driver" --version | tee "$report/driver-version.log"
 # Track compilation separately so cancellation terminates its descendants.
-setsid odin build build.odin -file -vet -warnings-as-errors -out:"$run_work/sourcegrove-ci" &
+setsid odin build build.odin -file -vet -warnings-as-errors -out:"$run_work/rebraid-ci" &
 server_pid=$!
 wait "$server_pid"
 server_pid=''
-setsid "$run_work/sourcegrove-ci" test-browser >"$report/preview.log" 2>&1 &
+setsid "$run_work/rebraid-ci" test-browser >"$report/preview.log" 2>&1 &
 server_pid=$!
 url=''
 for ((attempt=0; attempt<120; attempt++)); do

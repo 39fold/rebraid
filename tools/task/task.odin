@@ -1,4 +1,4 @@
-package sourcegrove_task
+package rebraid_task
 
 import "core:crypto/sha2"
 import "core:encoding/hex"
@@ -16,6 +16,7 @@ WEB_FILES :: []string {
 	"model-choices.js",
 	"engine.js",
 	"icon.svg",
+	"logo.svg",
 	"index.html",
 	"provider.js",
 	"requests.js",
@@ -131,7 +132,7 @@ build :: proc(root, work: string) -> bool {
 			"-vet",
 			"-warnings-as-errors",
 			cat("-path-prefix-map:", root, "=."),
-			cat("-out:", path(stage, "sourcegrove.wasm")),
+			cat("-out:", path(stage, "rebraid.wasm")),
 		},
 	) {return false}
 	for name in WEB_FILES {
@@ -169,7 +170,7 @@ build :: proc(root, work: string) -> bool {
 	}
 	names := make([dynamic]string)
 	for name in WEB_FILES {if name != "sw.js" {append(&names, name)}}
-	append(&names, "sourcegrove.wasm", "odin.js", "LICENSE", "NOTICE.md")
+	append(&names, "rebraid.wasm", "odin.js", "LICENSE", "NOTICE.md")
 	slice.sort(names[:])
 	fingerprint := strings.builder_make()
 	for name in names {value, _ := read(path(stage, name)); strings.write_string(&fingerprint, name); strings.write_string(&fingerprint, digest(value))}
@@ -246,11 +247,11 @@ run :: proc(root: string, arguments: []string) -> int {
 	context.allocator = mem.dynamic_arena_allocator(&arena)
 	if len(arguments) == 0 || arguments[0] == "help" || arguments[0] == "--help" {
 		fmt.println(
-			"Sourcegrove: odin run build.odin -file -- build | test | serve [port] | local [port] | check-video URL [language] | test-browser",
+			"Rebraid: odin run build.odin -file -- build | test | serve [port] | local [port] | check-video URL [language] | test-browser",
 		)
 		return 0
 	}
-	work := path(root, ".cache/agent-work/sourcegrove")
+	work := path(root, ".cache/agent-work/rebraid")
 	if !directory(path(root, ".cache")) ||
 	   !directory(path(root, ".cache/agent-work")) ||
 	   !directory(work) ||

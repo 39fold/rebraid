@@ -1,7 +1,7 @@
 import { createEngine, toBase64, fromBase64 } from "../engine.js";
 import { endpoint, check, generate } from "../provider.js";
 import { createRequests, createSearch } from "../requests.js";
-import { openStore } from "../storage.js";
+import { DB_NAME, openStore } from "../storage.js";
 import { createDraftSaver } from "../draft-save.js";
 
 function stable(value) {
@@ -65,7 +65,7 @@ test("review autosave serializes edits, drains latest input and preserves failed
 });
 const wasmReady = async () => {
   await import("../odin.js");
-  const response = await fetch("../sourcegrove.wasm");
+  const response = await fetch("../rebraid.wasm");
   if (!response.ok) throw Error("Build the browser artifact first");
   return new Uint8Array(await response.arrayBuffer());
 };
@@ -678,8 +678,28 @@ test("progress and late replies cannot settle a different request", async () => 
   assert.equal(await second, "second"); assert.deepEqual(stages, ["ask"]); assert.equal(f.timers.size, 0);
 });
 
+test("the default Rebraid database retains settings across reopens", async () => {
+  const prefix = crypto.randomUUID() + "-";
+  const factory = { open: (name, version) => {
+    assert.equal(name, "rebraid-browser-v1");
+    return indexedDB.open(prefix + name, version);
+  } };
+  try {
+    const store = await openStore(factory);
+    try { await store.settings("saved"); } finally { store.close(); }
+    const reopened = await openStore(factory);
+    try { assert.equal(await reopened.settings(), "saved"); } finally { reopened.close(); }
+  } finally {
+    await new Promise((resolve, reject) => {
+      const request = indexedDB.deleteDatabase(prefix + DB_NAME);
+      request.onsuccess = resolve;
+      request.onerror = () => reject(request.error);
+    });
+  }
+});
+
 test("real IndexedDB commits are atomic, revision-checked and receipt-idempotent", async () => {
-  const name = "sourcegrove-synthetic-"+crypto.randomUUID();
+  const name = "rebraid-synthetic-"+crypto.randomUUID();
   const first = await openStore(indexedDB,name), second = await openStore(indexedDB,name);
   try {
     const plan = {id:crypto.randomUUID(),baseRevision:0,writes:[{path:"synthetic",before:null,after:"dGVzdA=="}],result:{saved:true}};
@@ -743,9 +763,15 @@ const assertFocus = (expected,step) => {
   assert.ok(actual===expected,`${step}: focus is ${describe(actual)}, expected ${describe(expected)}`);
 };
 test("rendered intake, review, publication, reload and complete isolated-page graph list", async () => {
-  frame=document.createElement("iframe");frame.title="Synthetic Sourcegrove application";
+  frame=document.createElement("iframe");frame.title="Synthetic Rebraid application";
   document.getElementById("preview").append(frame);frame.src="../";
   await waitFor(()=>app()?.getElementById("content")?.dataset.startup==="ready","Initial library startup");
+  assert.equal(app().title, "Rebraid · Your library");
+  const brand = app().querySelector(".brand");
+  assert.equal(brand.getAttribute("aria-label"), "Rebraid Library");
+  const parts = [...brand.querySelectorAll("use")];
+  assert.equal(parts.length, 2);
+  await waitFor(() => parts.every(part => part.getBBox().width > 0), "Render Rebraid strands and wordmark");
   assert.equal(app().querySelectorAll("nav[aria-label=Main] a").length,2);
   click("Add source");fill("Title","Rendered research");fill("Source text","Research evidence connects useful knowledge.");click("Add to library");
   await waitFor(()=>app().querySelector("h1")?.textContent==="Rendered research"&&!app().querySelector("dialog[open]"),"Source intake");
@@ -852,7 +878,7 @@ test("rendered route failures remain visible until explicit dismissal", async ()
   try{
     frame.contentWindow.location.hash="#item/source/"+"a".repeat(64);await waitFor(()=>app().getElementById("notice").dataset.error==="true");
     for(const expire of toasts)expire();assert.ok(app().getElementById("notice").textContent.includes("Synthetic saved-review navigation failure"));
-    frame.contentWindow.location.hash="#library";await waitFor(()=>app().querySelector("h1")?.textContent==="Make room for what matters.");
+    frame.contentWindow.location.hash="#library";await waitFor(()=>app().querySelector("h1")?.textContent==="Separate sources. Connected understanding.");
     assert.ok(app().getElementById("notice").querySelector("[role=alert]"));click("Dismiss error");assert.equal(app().getElementById("notice").textContent,"");
   }finally{prototype.postMessage=original;frame.contentWindow.setTimeout=schedule;}
 });
@@ -1028,7 +1054,7 @@ test("real module worker accepts immediate boot and library messages", async () 
 });
 
 test("two workers back up durable data and promote the restored preview without a post-commit read", async () => {
-  const name = "sourcegrove-restore-" + crypto.randomUUID();
+  const name = "rebraid-restore-" + crypto.randomUUID();
   const base = new URL("../", import.meta.url).href;
   const source = await (await fetch(new URL("worker.js", base))).text();
   const adapted = source.replace('import { openStore } from "./storage.js";', `
@@ -1108,7 +1134,7 @@ test("two workers back up durable data and promote the restored preview without 
 test("module worker bounds Ask correction, rejects transport and JSON retries, and cancels without saving", async () => {
   // Adapt only the storage name and imports. Exercise the production worker,
   // provider, Wasm and real IndexedDB with network-denying synthetic transport.
-  const dbName = "sourcegrove-ask-synthetic-" + crypto.randomUUID();
+  const dbName = "rebraid-ask-synthetic-" + crypto.randomUUID();
   const base = new URL("../", import.meta.url).href;
   const source = await (await fetch(new URL("worker.js", base))).text();
   const adapted = source.replace('import { openStore } from "./storage.js";', `import { openStore as fixtureOpenStore } from "./storage.js";\nconst openStore = () => fixtureOpenStore(indexedDB, ${JSON.stringify(dbName)});`).replaceAll('"./', '"' + base);
@@ -1122,7 +1148,7 @@ test("module worker bounds Ask correction, rejects transport and JSON retries, a
     const assetFetch = globalThis.fetch;
     globalThis.fetch = async (address, options) => {
       const url = new URL(address);
-      if (url.href === ${JSON.stringify(new URL("sourcegrove.wasm", base).href)}) return assetFetch(address, options);
+      if (url.href === ${JSON.stringify(new URL("rebraid.wasm", base).href)}) return assetFetch(address, options);
       if (url.origin !== "http://127.0.0.1:11434") throw Error("Synthetic fixture denied network");
       if (mode === "replace-preflight" && url.pathname === "/api/show" && ++preflights === 2) {
         self.postMessage({fixturePaused:true});
@@ -1360,7 +1386,7 @@ test("local transport refuses remote origins and cancels only its owned retrieva
     const target = new URL(url); calls.push({ target, options });
     assert.equal(target.origin, origin); assert.ok(!target.href.includes(token));
     if (target.pathname.endsWith("session")) return reply({ token, formatVersion: 1 });
-    assert.equal(options.headers["X-Sourcegrove-Token"], token); assert.equal(options.credentials, "omit"); assert.equal(options.redirect, "error");
+    assert.equal(options.headers["X-Rebraid-Token"], token); assert.equal(options.credentials, "omit"); assert.equal(options.redirect, "error");
     if (target.pathname.endsWith("cancel")) return reply(true);
     if (target.pathname.endsWith("discover")) return reply({ metadata: "fixture" });
     return new Promise((resolve, reject) => { pending = JSON.parse(options.body); options.signal.addEventListener("abort", () => reject(new DOMException("Stopped", "AbortError")), { once: true }); });
@@ -1694,7 +1720,7 @@ test("rendered missing receipt releases the original form without resubmission",
 
 async function emptyApplicationDatabase() {
   return new Promise((resolve,reject)=>{
-    const request=indexedDB.open("sourcegrove-browser-v1");let fresh=false;
+    const request=indexedDB.open(DB_NAME);let fresh=false;
     request.onupgradeneeded=()=>{fresh=true;request.transaction.abort();};
     request.onerror=event=>{event.preventDefault();if(fresh)resolve(true);else reject(request.error);};
     request.onsuccess=()=>{
@@ -1710,7 +1736,7 @@ async function emptyApplicationDatabase() {
 document.getElementById("run").onclick=async()=>{
   const button=document.getElementById("run"),status=document.getElementById("status");button.disabled=true;
   try {
-    if(!await emptyApplicationDatabase())throw Error("This origin already has library data. No tests ran. Use a fresh private window and the temporary test origin.");
+    if (!await emptyApplicationDatabase()) throw Error("This origin already has library data. No tests ran. Use a fresh private window and the temporary test origin.");
     let passed=0;
     for(const item of cases){
       status.textContent="Running: "+item.name;

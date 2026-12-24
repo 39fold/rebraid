@@ -29,7 +29,7 @@ export function fromBase64(value) {
 }
 
 export async function createEngine(wasm, runtime = globalThis.odin) {
-  if (!runtime) throw Error("Sourcegrove's browser runtime could not load");
+  if (!runtime) throw Error("Rebraid's browser runtime could not load");
   const memory = new runtime.WasmMemoryInterface();
   const imports = runtime.setupDefaultImports(memory);
   // Unexpected diagnostics must not send private library contents to the console.
@@ -39,7 +39,7 @@ export async function createEngine(wasm, runtime = globalThis.odin) {
   memory.setExports(api); memory.setMemory(api.memory); api._start();
   const writeInput = bytes => {
     const pointer = api.request_alloc(bytes.length);
-    if (!pointer) throw Error("This input exceeds Sourcegrove's supported memory bound");
+    if (!pointer) throw Error("This input exceeds Rebraid's supported memory bound");
     new Uint8Array(api.memory.buffer, pointer, bytes.length).set(bytes);
     return pointer;
   };

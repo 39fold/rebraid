@@ -1,4 +1,4 @@
-package sourcegrove_task
+package rebraid_task
 
 import local "../local"
 import "core:fmt"
@@ -9,6 +9,7 @@ import "core:strings"
 import "core:thread"
 import "core:time"
 
+PREVIEW_PATH :: "/preview/"
 TEST_FILES :: []string{"index.html", "suite.js"}
 Asset :: struct {
 	body, media: string,
@@ -43,6 +44,8 @@ parse_request :: proc(raw, host, origin: string) -> Request {
 	   strings.contains_any(target, "\\#%") ||
 	   strings.contains(target, "..") {return {status = 400}}
 	if query := strings.index_byte(target, '?'); query >= 0 {target = target[:query]}
+	// Each relative asset URL must bypass older workers' exact root cache keys.
+	if strings.has_prefix(target, PREVIEW_PATH) {target = target[len(PREVIEW_PATH) - 1:]}
 	seen := make(map[string]bool)
 	for line in lines[1:] {
 		colon := strings.index_byte(line, ':')
@@ -72,7 +75,7 @@ load_assets :: proc(root: string, tests: bool) -> (map[string]Asset, string) {
 	assets := make(map[string]Asset)
 	names := make(
 		[dynamic]string,
-	); append(&names, ..WEB_FILES); append(&names, "sourcegrove.wasm", "odin.js", "build-info.json", "LICENSE", "NOTICE.md")
+	); append(&names, ..WEB_FILES); append(&names, "rebraid.wasm", "odin.js", "build-info.json", "LICENSE", "NOTICE.md")
 	for name in NOTICES {if strings.has_prefix(name, "licenses/") {append(&names, name)}}
 	if tests {for name in TEST_FILES {append(&names, cat("tests/", name))}}
 	for name in names {
@@ -199,7 +202,7 @@ serve :: proc(root: string, port: int, tests: bool, helper_work := "") -> bool {
 	bound, bound_error := net.bound_endpoint(socket)
 	if bound_error != nil {return false}
 	host := fmt.aprintf("127.0.0.1:%d", bound.port); origin := cat("http://", host)
-	fmt.println("Open", cat(origin, "/tests/" if tests else "/"))
+	fmt.println("Open", cat(origin, "/tests/" if tests else PREVIEW_PATH))
 	if tests {fmt.println("Use a private browser window. The suite refuses a non-empty library and never calls a model.")}
 	helper: local.Server
 	if helper_work != "" {

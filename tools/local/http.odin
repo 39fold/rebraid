@@ -44,7 +44,7 @@ parse_head :: proc(raw, host, origin, token: string) -> Head {
 	} else {
 		if headers["origin"] != origin ||
 		   token == "" ||
-		   headers["x-sourcegrove-token"] != token {return {status = 403}}
+		   headers["x-rebraid-token"] != token {return {status = 403}}
 		if headers["content-type"] != "application/json" || length == 0 {return {status = 400}}
 	}
 	return {method, target, length, 200}

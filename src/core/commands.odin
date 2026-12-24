@@ -9,9 +9,9 @@ initialize :: proc(state: ^State, command: json.Object) -> json.Object {
 	if !portable.uuid(id) {return failure("The library needs a secure identity")}
 	title, ok := portable.field(command, "title", 300)
 	if !ok {title = "Your library"}
-	manifest := obj(
-
-	); manifest["formatVersion"], manifest["application"], manifest["vaultId"], manifest["createdAt"], manifest["title"] = f64(2), "sourcegrove", id, command["now"], title
+	manifest := obj()
+	manifest["formatVersion"], manifest["application"] = f64(2), APPLICATION
+	manifest["vaultId"], manifest["createdAt"], manifest["title"] = id, command["now"], title
 	writes := make(json.Array)
 	write(state, &writes, "vault.json", join(encode(manifest), "\n"))
 	write(state, &writes, "schema.md", POLICY + "\n")

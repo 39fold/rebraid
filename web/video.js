@@ -6,8 +6,8 @@ export async function openLocalImporter(profile, { signal: parentSignal, fetch: 
   parentSignal?.addEventListener("abort", abort, { once: true });
   const close = () => { parentSignal?.removeEventListener("abort", abort); lifetime.abort(); };
   const address = new URL(origin);
-  if (address.protocol !== "http:" || address.hostname !== "127.0.0.1") { close(); throw Object.assign(Error("Open Sourcegrove at http://127.0.0.1:8080/ using the optional local helper, or choose a caption file."), { code: "IMPORTER_STOPPED" }); }
-  const unavailable = () => Object.assign(Error("The local helper is unavailable. Start it from the Sourcegrove folder, then try again or choose a caption file."), { code: "IMPORTER_STOPPED" });
+  if (address.protocol !== "http:" || address.hostname !== "127.0.0.1") { close(); throw Object.assign(Error("Open Rebraid at http://127.0.0.1:8080/preview/ using the optional local helper, or choose a caption file."), { code: "IMPORTER_STOPPED" }); }
+  const unavailable = () => Object.assign(Error("The local helper is unavailable. Start it from the Rebraid folder, then try again or choose a caption file."), { code: "IMPORTER_STOPPED" });
   const readReply = async (response, maximum) => {
       const reader = response.body.getReader(), chunks = []; let size = 0;
       try { while (true) { const { done, value } = await reader.read(); if (done) break; size += value.byteLength; if (size > maximum) { await reader.cancel(); throw unavailable(); } chunks.push(value); } }
@@ -32,12 +32,12 @@ export async function openLocalImporter(profile, { signal: parentSignal, fetch: 
     let timedOut = false;
     const stop = () => {
       controller.abort();
-      request(new URL("/api/local/cancel", address), { method: "POST", headers: { "Content-Type": "application/json", "X-Sourcegrove-Token": session.token }, body: JSON.stringify({ id }), cache: "no-store", credentials: "omit", redirect: "error", keepalive: true }).catch(() => {});
+      request(new URL("/api/local/cancel", address), { method: "POST", headers: { "Content-Type": "application/json", "X-Rebraid-Token": session.token }, body: JSON.stringify({ id }), cache: "no-store", credentials: "omit", redirect: "error", keepalive: true }).catch(() => {});
     };
     signal?.addEventListener("abort", stop, { once: true });
     const timer = setTimeout(() => { timedOut = true; stop(); }, 100000);
     try {
-      const response = await request(new URL(`/api/local/${method}`, address), { method: "POST", headers: { "Content-Type": "application/json", "X-Sourcegrove-Token": session.token }, body: JSON.stringify({ id, inputUrl, language: profile.language }), signal: controller.signal, cache: "no-store", credentials: "omit", redirect: "error" });
+      const response = await request(new URL(`/api/local/${method}`, address), { method: "POST", headers: { "Content-Type": "application/json", "X-Rebraid-Token": session.token }, body: JSON.stringify({ id, inputUrl, language: profile.language }), signal: controller.signal, cache: "no-store", credentials: "omit", redirect: "error" });
       // The helper caps metadata and captions; also bound the browser stream before decoding.
       const reply = await readReply(response, 6 * 2 ** 20);
       if (!response.ok || reply.ok !== true) throw Object.assign(Error(typeof reply.error === "string" && reply.error.length <= 300 ? reply.error : "Local retrieval failed"), { code: [403, 404, 405].includes(response.status) || reply.code === "IMPORTER_STOPPED" ? "IMPORTER_STOPPED" : "VIDEO_FAILED" });

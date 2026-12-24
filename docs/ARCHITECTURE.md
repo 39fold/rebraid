@@ -54,7 +54,10 @@ Kept leads remain tentative.
 
 ## Browser and helper
 
-The service worker caches application assets only.
+The service worker caches application assets only. Use `/preview/` for
+the current build on the same origin. The offline copy at `/` updates once
+all tabs close. Rebraid uses `rebraid-browser-v1` and requires `rebraid` in
+the backup manifest. There is no automatic Sourcegrove migration.
 The static preview accepts only allowlisted files on loopback. Explicit
 `local` mode adds caption retrieval with origin, session and job checks.
 The helper runs yt-dlp without cookies, plugins or media downloads. Odin

@@ -40,7 +40,7 @@ bash tools/ci/browser.sh       # Headless Chrome on Linux
 
 The Chrome runner needs ChromeDriver, curl, jq and `setsid`. Set `CHROME_BIN`
 or `CHROMEWEBDRIVER` (driver directory) to override discovery.
-`SOURCEGROVE_BROWSER_TIMEOUT_SECONDS` accepts 1–240 seconds and defaults to 240.
+`REBRAID_BROWSER_TIMEOUT_SECONDS` accepts 1–240 seconds and defaults to 240.
 Inspect `run.json`, the last valid `browser.json`, logs and screenshots under
 `.cache/agent-work/ci/reports/`. CI retains diagnostics and successful builds
 for seven days.

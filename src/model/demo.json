@@ -1,12 +1,12 @@
 {
   "formatVersion": 1,
-  "title": "Sourcegrove — synthetic research workspace",
+  "title": "Rebraid — synthetic research workspace",
   "nodes": [
     {
       "id": "feedback",
       "title": "Feedback loops",
       "type": "concept",
-      "body": "# Feedback loops\n\nA feedback loop returns information about a system’s output to influence its future input.\n\n## Working interpretation\n\nFeedback can stabilise a system when the response arrives in time and the response rule is suitable.\n\n## Investigate next\n\nAsk which variable is observed, who can respond and whether the delay changes the effect.\n\n## About this example\n\nThis is synthetic teaching content created for the Sourcegrove graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
+      "body": "# Feedback loops\n\nA feedback loop returns information about a system’s output to influence its future input.\n\n## Working interpretation\n\nFeedback can stabilise a system when the response arrives in time and the response rule is suitable.\n\n## Investigate next\n\nAsk which variable is observed, who can respond and whether the delay changes the effect.\n\n## About this example\n\nThis is synthetic teaching content created for the Rebraid graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
       "citations": [
         {
           "quote": "A feedback loop returns information about a system’s output to influence its future input. Feedback can stabilise a system when the response arrives in time and the response rule is suitable.",
@@ -20,7 +20,7 @@
       "id": "capacity",
       "title": "Capacity limits",
       "type": "concept",
-      "body": "# Capacity limits\n\nThroughput is constrained by a stage whose effective capacity is lower than incoming demand.\n\n## Working interpretation\n\nAccelerating an upstream stage can increase waiting work when a downstream stage remains constrained.\n\n## Investigate next\n\nCompare arrivals and completed work over the same period before claiming a bottleneck.\n\n## About this example\n\nThis is synthetic teaching content created for the Sourcegrove graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
+      "body": "# Capacity limits\n\nThroughput is constrained by a stage whose effective capacity is lower than incoming demand.\n\n## Working interpretation\n\nAccelerating an upstream stage can increase waiting work when a downstream stage remains constrained.\n\n## Investigate next\n\nCompare arrivals and completed work over the same period before claiming a bottleneck.\n\n## About this example\n\nThis is synthetic teaching content created for the Rebraid graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
       "citations": [
         {
           "quote": "Throughput is constrained by a stage whose effective capacity is lower than incoming demand. Accelerating an upstream stage can increase waiting work when a downstream stage remains constrained.",
@@ -34,7 +34,7 @@
       "id": "review",
       "title": "Evidence review",
       "type": "concept",
-      "body": "# Evidence review\n\nReview connects a proposed claim to its source and checks whether the source supports the wording.\n\n## Working interpretation\n\nHuman review remains necessary when a suggested relationship changes the interpretation of evidence.\n\n## Investigate next\n\nRead the original passage and record where the claim is narrower or broader than its source.\n\n## About this example\n\nThis is synthetic teaching content created for the Sourcegrove graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
+      "body": "# Evidence review\n\nReview connects a proposed claim to its source and checks whether the source supports the wording.\n\n## Working interpretation\n\nHuman review remains necessary when a suggested relationship changes the interpretation of evidence.\n\n## Investigate next\n\nRead the original passage and record where the claim is narrower or broader than its source.\n\n## About this example\n\nThis is synthetic teaching content created for the Rebraid graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
       "citations": [
         {
           "quote": "Review connects a proposed claim to its source and checks whether the source supports the wording. Human review remains necessary when a suggested relationship changes the interpretation of evidence.",
@@ -48,7 +48,7 @@
       "id": "queue",
       "title": "Review queues",
       "type": "concept",
-      "body": "# Review queues\n\nA queue makes pending work visible but does not itself create capacity to complete that work.\n\n## Working interpretation\n\nAn increasing queue may reflect arrival rate, review effort, batching or an interrupted process.\n\n## Investigate next\n\nInvestigate the queue before interpreting its length as a measure of research quality.\n\n## About this example\n\nThis is synthetic teaching content created for the Sourcegrove graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
+      "body": "# Review queues\n\nA queue makes pending work visible but does not itself create capacity to complete that work.\n\n## Working interpretation\n\nAn increasing queue may reflect arrival rate, review effort, batching or an interrupted process.\n\n## Investigate next\n\nInvestigate the queue before interpreting its length as a measure of research quality.\n\n## About this example\n\nThis is synthetic teaching content created for the Rebraid graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
       "citations": [
         {
           "quote": "A queue makes pending work visible but does not itself create capacity to complete that work. An increasing queue may reflect arrival rate, review effort, batching or an interrupted process.",
@@ -62,7 +62,7 @@
       "id": "provenance",
       "title": "Provenance",
       "type": "concept",
-      "body": "# Provenance\n\nProvenance records where a finding came from and which transformations produced it.\n\n## Working interpretation\n\nA useful research trail preserves source identity, exact passages and the revisions used by a claim.\n\n## Investigate next\n\nThis standalone snapshot preserves displayed citation metadata; it does not contain every original source file.\n\n## About this example\n\nThis is synthetic teaching content created for the Sourcegrove graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
+      "body": "# Provenance\n\nProvenance records where a finding came from and which transformations produced it.\n\n## Working interpretation\n\nA useful research trail preserves source identity, exact passages and the revisions used by a claim.\n\n## Investigate next\n\nThis standalone snapshot preserves displayed citation metadata; it does not contain every original source file.\n\n## About this example\n\nThis is synthetic teaching content created for the Rebraid graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
       "citations": [
         {
           "quote": "Provenance records where a finding came from and which transformations produced it. A useful research trail preserves source identity, exact passages and the revisions used by a claim.",
@@ -76,7 +76,7 @@
       "id": "trust",
       "title": "Calibrated trust",
       "type": "concept",
-      "body": "# Calibrated trust\n\nCalibrated trust means relying on a tool to the extent that its demonstrated capabilities justify.\n\n## Working interpretation\n\nExplanations and correction controls help a researcher inspect a result instead of treating a model score as certainty.\n\n## Investigate next\n\nDistinguish evidence of usefulness from confidence that merely sounds persuasive.\n\n## About this example\n\nThis is synthetic teaching content created for the Sourcegrove graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
+      "body": "# Calibrated trust\n\nCalibrated trust means relying on a tool to the extent that its demonstrated capabilities justify.\n\n## Working interpretation\n\nExplanations and correction controls help a researcher inspect a result instead of treating a model score as certainty.\n\n## Investigate next\n\nDistinguish evidence of usefulness from confidence that merely sounds persuasive.\n\n## About this example\n\nThis is synthetic teaching content created for the Rebraid graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
       "citations": [
         {
           "quote": "Calibrated trust means relying on a tool to the extent that its demonstrated capabilities justify. Explanations and correction controls help a researcher inspect a result instead of treating a model score as certainty.",
@@ -90,7 +90,7 @@
       "id": "disagreement",
       "title": "Productive disagreement",
       "type": "concept",
-      "body": "# Productive disagreement\n\nTwo findings can appear to disagree because their populations, methods, time periods or definitions differ.\n\n## Working interpretation\n\nComparing conditions can reveal a boundary of applicability rather than a simple true-or-false conflict.\n\n## Investigate next\n\nUse the relationship explanation to identify what would need checking in the original sources.\n\n## About this example\n\nThis is synthetic teaching content created for the Sourcegrove graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
+      "body": "# Productive disagreement\n\nTwo findings can appear to disagree because their populations, methods, time periods or definitions differ.\n\n## Working interpretation\n\nComparing conditions can reveal a boundary of applicability rather than a simple true-or-false conflict.\n\n## Investigate next\n\nUse the relationship explanation to identify what would need checking in the original sources.\n\n## About this example\n\nThis is synthetic teaching content created for the Rebraid graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
       "citations": [
         {
           "quote": "Two findings can appear to disagree because their populations, methods, time periods or definitions differ. Comparing conditions can reveal a boundary of applicability rather than a simple true-or-false conflict.",
@@ -104,7 +104,7 @@
       "id": "analogy",
       "title": "Cross-domain analogy",
       "type": "concept",
-      "body": "# Cross-domain analogy\n\nAn analogy highlights a shared structure while leaving important differences open to examination.\n\n## Working interpretation\n\nA similar feedback pattern in two domains does not establish an identical causal mechanism.\n\n## Investigate next\n\nFollow the linked concepts and look for a condition that breaks the analogy.\n\n## About this example\n\nThis is synthetic teaching content created for the Sourcegrove graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
+      "body": "# Cross-domain analogy\n\nAn analogy highlights a shared structure while leaving important differences open to examination.\n\n## Working interpretation\n\nA similar feedback pattern in two domains does not establish an identical causal mechanism.\n\n## Investigate next\n\nFollow the linked concepts and look for a condition that breaks the analogy.\n\n## About this example\n\nThis is synthetic teaching content created for the Rebraid graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
       "citations": [
         {
           "quote": "An analogy highlights a shared structure while leaving important differences open to examination. A similar feedback pattern in two domains does not establish an identical causal mechanism.",
@@ -118,7 +118,7 @@
       "id": "local",
       "title": "Local AI workflow",
       "type": "concept",
-      "body": "# Local AI workflow\n\nA local workflow keeps explicit control over provider choice, data transfer and installed models.\n\n## Working interpretation\n\nA loopback endpoint alone does not demonstrate that every component operates without outbound networking.\n\n## Investigate next\n\nQualify the application and model server separately before making an offline claim.\n\n## About this example\n\nThis is synthetic teaching content created for the Sourcegrove graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
+      "body": "# Local AI workflow\n\nA local workflow keeps explicit control over provider choice, data transfer and installed models.\n\n## Working interpretation\n\nA loopback endpoint alone does not demonstrate that every component operates without outbound networking.\n\n## Investigate next\n\nQualify the application and model server separately before making an offline claim.\n\n## About this example\n\nThis is synthetic teaching content created for the Rebraid graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
       "citations": [
         {
           "quote": "A local workflow keeps explicit control over provider choice, data transfer and installed models. A loopback endpoint alone does not demonstrate that every component operates without outbound networking.",
@@ -132,7 +132,7 @@
       "id": "team",
       "title": "Field research team",
       "type": "entity",
-      "body": "# Field research team\n\nThis synthetic team gathers documents, compares findings and produces a short research brief.\n\n## Working interpretation\n\nThe team needs to resume an investigation without losing selected evidence, reading position or review drafts.\n\n## Investigate next\n\nUse this page as a concrete actor when exploring the connection between reading and review.\n\n## About this example\n\nThis is synthetic teaching content created for the Sourcegrove graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
+      "body": "# Field research team\n\nThis synthetic team gathers documents, compares findings and produces a short research brief.\n\n## Working interpretation\n\nThe team needs to resume an investigation without losing selected evidence, reading position or review drafts.\n\n## Investigate next\n\nUse this page as a concrete actor when exploring the connection between reading and review.\n\n## About this example\n\nThis is synthetic teaching content created for the Rebraid graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
       "citations": [
         {
           "quote": "This synthetic team gathers documents, compares findings and produces a short research brief. The team needs to resume an investigation without losing selected evidence, reading position or review drafts.",
@@ -146,7 +146,7 @@
       "id": "synthesis",
       "title": "When faster intake creates review debt",
       "type": "synthesis",
-      "body": "# When faster intake creates review debt\n\nThe teaching example connects capacity, queues and evidence review to frame a research question.\n\n## Working interpretation\n\nFaster document intake can increase review debt if the review stage cannot absorb the additional work.\n\n## Investigate next\n\nThis is a synthetic hypothesis to investigate, not a general empirical result or an automatic recommendation.\n\n## About this example\n\nThis is synthetic teaching content created for the Sourcegrove graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
+      "body": "# When faster intake creates review debt\n\nThe teaching example connects capacity, queues and evidence review to frame a research question.\n\n## Working interpretation\n\nFaster document intake can increase review debt if the review stage cannot absorb the additional work.\n\n## Investigate next\n\nThis is a synthetic hypothesis to investigate, not a general empirical result or an automatic recommendation.\n\n## About this example\n\nThis is synthetic teaching content created for the Rebraid graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
       "citations": [
         {
           "quote": "The teaching example connects capacity, queues and evidence review to frame a research question. Faster document intake can increase review debt if the review stage cannot absorb the additional work.",
@@ -160,7 +160,7 @@
       "id": "orphan",
       "title": "An open research question",
       "type": "synthesis",
-      "body": "# An open research question\n\nWhat evidence would show that a saved reading trail improves the quality of a research brief?\n\n## Working interpretation\n\nAn unanswered question can be useful knowledge even before a reviewed relationship has been established.\n\n## Investigate next\n\nThis deliberately isolated page remains available through the graph and complete page list.\n\n## About this example\n\nThis is synthetic teaching content created for the Sourcegrove graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
+      "body": "# An open research question\n\nWhat evidence would show that a saved reading trail improves the quality of a research brief?\n\n## Working interpretation\n\nAn unanswered question can be useful knowledge even before a reviewed relationship has been established.\n\n## Investigate next\n\nThis deliberately isolated page remains available through the graph and complete page list.\n\n## About this example\n\nThis is synthetic teaching content created for the Rebraid graph demonstration. Its citation refers to the teaching note below, not an external research publication.",
       "citations": [
         {
           "quote": "What evidence would show that a saved reading trail improves the quality of a research brief? An unanswered question can be useful knowledge even before a reviewed relationship has been established.",

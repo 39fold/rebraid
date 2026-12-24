@@ -5,8 +5,8 @@ import "core:fmt"
 import "core:os"
 import "core:thread"
 import "core:time"
-READY :: "SOURCEGROVE_READY\n"
-DONE :: "\nSOURCEGROVE_DONE:"
+READY :: "REBRAID_READY\n"
+DONE :: "\nREBRAID_DONE:"
 
 watch_parent :: proc(data: rawptr) {
 	byte: [1]u8

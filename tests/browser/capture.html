@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <title>Sourcegrove YouTube capture trial v2</title>
+  <title>Rebraid YouTube capture trial v2</title>
   <style>
     body { font: 18px/1.6 system-ui, sans-serif; max-width: 65ch; margin: auto; padding: 1rem; background: #111813; color: #edf0e8; }
     a { color: #bed5ac; } button, a { min-height: 44px; }
@@ -27,7 +27,7 @@
   <p><strong>Updating?</strong> Delete your old capture bookmark and drag the v2 link onto the bar again. Refreshing this page does not update an existing bookmark.</p>
   <p id="status" role="status">Preparing the bookmark…</p>
   <noscript><p>JavaScript is needed to prepare the bookmark. Follow your browser policy; do not weaken it for this trial.</p></noscript>
-  <p>The capture contains only loaded transcript rows. Full-video coverage and track identity are unverified. Missing end times remain unknown. The text file does not provide Sourcegrove's caption-seeking feature.</p>
+  <p>The capture contains only loaded transcript rows. Full-video coverage and track identity are unverified. Missing end times remain unknown. The text file does not provide Rebraid's caption-seeking feature.</p>
   <details id="instructions">
     <summary>Alternative to dragging</summary>
     <p>Create a normal bookmark, edit its URL and replace it with all of the code below.</p>
@@ -102,7 +102,7 @@ function captureLoadedTranscript(doc, pageUrl, capturedAt) {
   const title = doc.querySelector("h1.ytd-watch-metadata yt-formatted-string")?.textContent || doc.title;
   if (typeof title !== "string" || !title.trim() || title.length > 500) refuse("The page title is missing or too long.");
   if (doc.querySelector("ytd-watch-flexy[video-id]")?.getAttribute("video-id") !== videoId) refuse("The video changed during capture; nothing was exported.");
-  const result = { format: "sourcegrove-capture-probe/1", method: "youtube-loaded-dom", capturedAt, videoId, sourceUrl: `https://www.youtube.com/watch?v=${videoId}`, title, language: [...languages][0] || "", captionOrigin: "unknown", coverage: "observed-only", trackBinding: "unverified", segments };
+  const result = { format: "rebraid-capture-probe/1", method: "youtube-loaded-dom", capturedAt, videoId, sourceUrl: `https://www.youtube.com/watch?v=${videoId}`, title, language: [...languages][0] || "", captionOrigin: "unknown", coverage: "observed-only", trackBinding: "unverified", segments };
   if (new TextEncoder().encode(JSON.stringify(result)).length > 512 * 1024) refuse("The capture record exceeds 512 KiB; nothing was exported.");
   return result;
 }
@@ -118,7 +118,7 @@ function runCaptureProbe() {
     const record = captureLoadedTranscript(document, location.href, new Date().toISOString()), text = captureAsText(record);
     if (!confirm(`Capture v2: loaded transcript\n\n${record.title}\n${record.sourceUrl}\n${record.segments.length} rows: ${record.segments[0].label} to ${record.segments.at(-1).label}\n\nFirst observed text: ${record.segments[0].text.slice(0, 160)}\n\nOnly loaded rows were captured. Coverage and track binding are unverified. Cue ends and caption origin are unknown.\n\nDownload this observed sample as a text file?`)) return;
     const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
-    const a = document.createElement("a"); a.href = url; a.download = `sourcegrove-observed-${record.videoId}.txt`;
+    const a = document.createElement("a"); a.href = url; a.download = `rebraid-observed-${record.videoId}.txt`;
     try { document.body.append(a); a.click(); } finally { a.remove(); setTimeout(() => URL.revokeObjectURL(url), 30000); }
   } catch (error) { alert(`Capture v2 did not export anything. ${error.message}`); }
 }

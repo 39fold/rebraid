@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 484 88" fill="#062f29">
+  <title>Rebraid</title>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      #strands { fill: #ffe878; }
+      #wordmark { fill: #fffbed; }
+    }
+    @media (forced-colors: active) {
+      #strands, #wordmark { fill: CanvasText; }
+    }
+  </style>
+  <path id="strands" transform="translate(0 -12) scale(1.125)" d="M14 18H23C39 18 44 32 56 44L46 53C36 43 33 32 23 32H14A7 7 0 0 1 14 18Z
+    M14 43H22Q26 43 30 41L38 52Q31 57 22 57H14A7 7 0 0 1 14 43Z
+    M51 29Q62 18 76 18H86A7 7 0 0 1 86 32H76Q66 32 59 40Z
+    M14 68H25C46 68 51 43 76 43H86A7 7 0 0 1 86 57H76C57 57 52 82 25 82H14A7 7 0 0 1 14 68Z
+    M57 73L68 62Q72 68 78 68H86A7 7 0 0 1 86 82H78Q66 82 58 73Z"/>
+  <g id="wordmark" transform="translate(130 -8)" fill-rule="evenodd">
+    <path d="M0 90V16H31C64 16 66 55 42 62L62 90H44L26 64H15V90ZM15 29V51H30C45 51 45 29 30 29Z"/>
+    <path transform="translate(62)" d="M54 68H14C16 80 31 83 42 73L52 81C37 99 0 94 0 63C0 27 58 23 54 68ZM14 58H40C38 43 17 43 14 58Z"/>
+    <path transform="translate(121)" d="M0 90V14H14V42C30 27 56 38 56 63C56 88 30 100 14 84V90ZM14 63C14 84 42 84 42 63C42 42 14 42 14 63Z"/>
+    <path transform="translate(182)" d="M0 90V36H14V44Q20 33 33 36V50Q14 46 14 66V90Z"/>
+    <path transform="translate(216)" d="M35 57C35 46 20 44 11 53L3 44C19 27 49 34 49 57V90H36V84C21 98 0 91 0 75Q0 57 26 57ZM35 67H25C11 67 11 80 21 80Q35 80 35 67Z"/>
+    <path transform="translate(273)" d="M1 90V36H15V90ZM0 22A8 8 0 1 0 16 22A8 8 0 1 0 0 22Z"/>
+    <g transform="translate(351 0) scale(-1 1)">
+      <path d="M0 90V14H14V42C30 27 56 38 56 63C56 88 30 100 14 84V90ZM14 63C14 84 42 84 42 63C42 42 14 42 14 63Z"/>
+    </g>
+  </g>
+</svg>

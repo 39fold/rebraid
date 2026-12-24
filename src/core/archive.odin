@@ -44,7 +44,7 @@ import_archive :: proc(state: ^State, data: []u8) -> string {
 		   data,
 		   {max_output_size = MAX_ARCHIVE_BYTES, max_memory = 32 << 20},
 	   ) !=
-	   nil {return "Choose a complete Sourcegrove tar backup"}
+	   nil {return "Choose a complete Rebraid tar backup"}
 	defer tar.close(&reader)
 	iterator := tar.iterator_create(&reader)
 	defer tar.iterator_destroy(&iterator)

@@ -1,6 +1,6 @@
 # Licence notices
 
-Sourcegrove is licensed under the [MIT licence](LICENSE). The build also includes:
+Rebraid is licensed under the [MIT licence](LICENSE). The build also includes:
 
 - Odin's standard library and official WebAssembly JavaScript runtime:
   [Zlib licence and copyright notice](licenses/Odin.Zlib.txt).
@@ -10,4 +10,4 @@ Sourcegrove is licensed under the [MIT licence](LICENSE). The build also include
   [MIT licence and copyright notice](licenses/Synthesis.MIT.txt).
 
 The optional yt-dlp executable and its local JavaScript runtime are installed
-separately and are not bundled with Sourcegrove.
+separately and are not bundled with Rebraid.

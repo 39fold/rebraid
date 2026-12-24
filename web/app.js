@@ -217,7 +217,7 @@ async function route(restored) {
     } else if (parts[0] === "connections") { const data = await rpc({ op: "connections" }); if (token !== generation) return; showConnections(data); }
     else if (parts[0] === "review" && parts[1]) { const review = await rpc({ op: "review", reviewId: parts[1] }); if (token !== generation) return; showReview(review); }
     else if (parts[0] === "reviews") { const reviews = await rpc({ op: "reviews" }); if (token !== generation) return; heading("Proposed changes", "Review", "A saved draft stays private until you publish the selected changes."); for (const review of reviews) { const a = el("a", review.titles.join(" · "), { href: `#review/${review.id}`, class: "card" }); main.append(a, el("p", `${review.titles.length} proposed change${review.titles.length === 1 ? "" : "s"}`, { class: "muted" })); } if (!reviews.length) main.append(el("p", "You're all caught up.")); }
-    else { heading("Your personal research library", "Make room for what matters.", "Collect sources that interest you. Read, follow a useful connection, and build knowledge you can return to."); main.append(button("Add a source", addSource, true)); main.append(el("h2", "Start with something you're curious about"), el("p", "Save text or Markdown from an article, book, meeting or personal interest. Sourcegrove keeps the original alongside the text you read."), el("p", "As your library grows, a few related passages will appear while you read. Keep the leads that interest you; reviewed Wiki pages remain separate.")); }
+    else { heading("Your personal research library", "Separate sources. Connected understanding.", "Collect what you read and watch. Follow connections between passages and trace each idea back to its source."); main.append(button("Add a source", addSource, true)); main.append(el("h2", "Start with something you're curious about"), el("p", "Save text or Markdown from an article, book, meeting or personal interest. Rebraid keeps the original alongside the text you read."), el("p", "As your library grows, a few related passages will appear while you read. Keep the leads that interest you; reviewed Wiki pages remain separate.")); }
     if (token === generation) {
       if (restored) renderCatalogue(restored); else await refresh();
       if (token === generation && !dialog.open && interactionGeneration === interactionAtStart && [focusAtStart, document.body, main].includes(document.activeElement)) {
@@ -559,7 +559,7 @@ function videoSource(container, canStart) {
   const section = el("details"); section.append(el("summary", "From a YouTube video or playlist")); container.append(section);
   const url = field(section, "YouTube URL", "url", "", { placeholder: "https://www.youtube.com/watch?v=…", maxlength: "2048" });
   const language = field(section, "Caption language", "text", "en", { maxlength: "63" });
-  const setup = el("details"); setup.append(el("summary", "Local video import (optional)"), el("p", "On a computer that permits local tools, install yt-dlp and its required local JavaScript runtime yourself. In the Sourcegrove project folder, run:"), el("pre", "odin run build.odin -file -- local"), el("p", "Stop the static preview first if it already uses port 8080. Open http://127.0.0.1:8080/ and keep the helper running; Ctrl+C stops it. Keep the same address and port as your existing library. Changing the address opens a different browser library; use backup/restore if needed.")); section.append(setup);
+  const setup = el("details"); setup.append(el("summary", "Local video import (optional)"), el("p", "On a computer that permits local tools, install yt-dlp and its required local JavaScript runtime yourself. In the Rebraid project folder, run:"), el("pre", "odin run build.odin -file -- local"), el("p", "Stop the static preview first if it already uses port 8080. Open http://127.0.0.1:8080/preview/ and keep the helper running; Ctrl+C stops it. Keep the same address and port as your existing library. Changing the address opens a different browser library; use backup/restore if needed.")); section.append(setup);
   const network = el("p", "Find transcripts uses the optional local helper to contact YouTube directly. No relay or model is used. You can always choose a caption file instead.", { class: "muted" }); section.append(network);
   const status = el("p", "", { id: `video-status-${++sequence}`, role: "status", "aria-live": "polite" }), preview = el("div"), controls = el("div", null, { class: "toolbar" });
   url.setAttribute("aria-describedby", status.id);
@@ -747,12 +747,12 @@ function showAnswer(answer) {
   for (const citation of answer.citations) { const card = el("div", null, { class: "card" }); card.append(link("page", citation.pageId, citation.pageTitle), el("blockquote", citation.quote)); for (const proof of citation.sourceCitations) card.append(evidenceLink(proof)); main.append(card); }
   const toolbar = el("div", null, { class: "toolbar" }); toolbar.append(button("Save finding", node => action(node, () => rpc(operation("save-finding", { taskId: answer.taskId })), result => { node.replaceWith(link("answer", result.id, "Open saved finding")); refresh().catch(fail); say("Finding saved in your library"); }), true), button("Create Wiki brief", () => openDialog("Create a Wiki brief", container => { const title = field(container, "Brief title", "text", answer.question.slice(0, 120), { maxlength: "120" }); container.append(button("Create proposal", node => action(node, () => rpc(operation("brief", { taskId: answer.taskId, title: title.value })), result => { dialogDirty = false; dialog.close(); location.hash = `#review/${result.id}`; refresh().catch(fail); }), true)); }))); main.append(toolbar); main.focus();
 }
-async function downloadBackup() { const { data } = await rpc({ op: "backup", vaultId: catalog.id }); const url = URL.createObjectURL(new Blob([data], { type: "application/x-tar" })), a = el("a", null, { href: url, download: `sourcegrove-${new Date().toISOString().slice(0, 10)}.tar` }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); say("Backup prepared. Keep the downloaded file somewhere safe."); }
+async function downloadBackup() { const { data } = await rpc({ op: "backup", vaultId: catalog.id }); const url = URL.createObjectURL(new Blob([data], { type: "application/x-tar" })), a = el("a", null, { href: url, download: `rebraid-${new Date().toISOString().slice(0, 10)}.tar` }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); say("Backup prepared. Keep the downloaded file somewhere safe."); }
 async function settings(resume) {
   if (!navigateSafe()) return;
   let profile; try { profile = await rpc({ op: "settings" }); } catch (error) { fail(error); return; }
   openDialog("Settings", container => {
-    container.append(el("h3", "Assistant"), el("p", "Use a locally installed Ollama model. Source text is sent only when you ask a question or prepare Wiki pages. No model is downloaded by Sourcegrove."));
+    container.append(el("h3", "Assistant"), el("p", "Use a locally installed Ollama model. Source text is sent only when you ask a question or prepare Wiki pages. No model is downloaded by Rebraid."));
     const base = field(container, "Local Ollama address", "url", profile?.endpoint ?? "http://127.0.0.1:11434"), model = field(container, "Installed model", "select");
     const choices = createModelChoices(profile), epoch = dialogEpoch;
     const modelStatus = el("p", choices.state.message, { id: `model-status-${++sequence}`, role: "status", "aria-live": "polite", class: "muted" });
@@ -782,7 +782,7 @@ async function settings(resume) {
     if (profile) model.append(el("option", profile.model, { value: profile.model }));
     model.value = choices.state.selected; model.disabled = !choices.available(); save.disabled = !choices.canSave();
     container.append(el("h3", "Your library"), el("p", "Your library is saved in this browser. You can download a backup anytime. Browser data may be cleared; keep regular backups."), button("Download backup", node => action(node, downloadBackup)));
-    const file = field(container, "Restore a Sourcegrove portable backup", "file", "", { accept: ".tar,.gz,.tgz,application/x-tar,application/gzip" });
+    const file = field(container, "Restore a Rebraid portable backup", "file", "", { accept: ".tar,.gz,.tgz,application/x-tar,application/gzip" });
     container.append(button("Inspect backup", node => action(node, async () => {
       const source = file.files[0], vaultId = catalog.id;
       if (!source || source.size > 140 * 2 ** 20) throw Error("Choose a backup of up to 140 MiB");
@@ -818,5 +818,15 @@ $("add").onclick = addSource; $("ask").onclick = askDialog; $("settings").onclic
 $("cancel-task").onclick = () => { if (!modelBusy || !modelTaskView) return; worker.postMessage({ command: { op: "cancel" } }); modelTaskView.cancelRequested = true; modelTaskView.message = "Cancelling…"; renderModelFeedback(); };
 $("setup-task").onclick = () => settings().catch(fail);
 $("dismiss-task").onclick = () => { if (!modelBusy && ["failed", "setup", "stopped"].includes(modelTaskView?.state)) clearModelFeedback(); };
-try { catalog = await rpc({ op: "boot" }); for (const id of ["add", "ask", "settings", "backup", "review"]) $(id).disabled = false; await route(); main.dataset.startup = "ready"; if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => say("Offline app caching is unavailable. Your saved library remains in browser storage.")); }
+try {
+  catalog = await rpc({ op: "boot" });
+  for (const id of ["add", "ask", "settings", "backup", "review"]) $(id).disabled = false;
+  await route();
+  main.dataset.startup = "ready";
+  if ("serviceWorker" in navigator) {
+    // Keep one offline copy at the root. The local preview always loads from the server.
+    const preview = location.protocol === "http:" && location.hostname === "127.0.0.1" && location.pathname.startsWith("/preview/");
+    navigator.serviceWorker.register(preview ? "/sw.js" : "./sw.js").catch(() => say("Offline app caching is unavailable. Your saved library remains in browser storage."));
+  }
+}
 catch (error) { main.dataset.startup = "failed"; main.setAttribute("aria-busy", "false"); if ($("startup")) $("startup").replaceChildren(document.createTextNode(error.message)); else main.append(el("p", error.message, { role: "alert" })); main.append(button("Try opening again", () => location.reload())); }
