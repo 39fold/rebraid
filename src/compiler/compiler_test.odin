@@ -159,7 +159,7 @@ test_generator :: proc(role, system, raw: string, cancel: ^i32, data: rawptr) ->
 	case "extract":
 		testing.expect(
 			state.t,
-			input["source"].(string) == SOURCE ||
+			extraction_source(state.t, input) == SOURCE ||
 			state.mode == "ambiguous" ||
 			state.mode == "correct-ambiguous",
 		)

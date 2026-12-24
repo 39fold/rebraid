@@ -41,9 +41,11 @@ and incomplete replies. A timeout or cancellation ends the task without retry.
 After a write starts, the storage transaction determines the outcome.
 
 **Prepare Wiki pages** extracts claims, groups them by subject and proposes
-page changes for review. Each quote must identify one exact passage.
-Extraction and grouping each allow one correction per chunk or batch. Invalid
-corrections leave no partial proposal.
+page changes for review. If a quote is missing or ambiguous, or extraction
+is empty, one retry offers numbered passages from the complete chunk. Odin
+binds the chosen passage to its original text. Grouping uses only claim IDs
+from the current batch, up to four per group. One failed correction ends
+preparation without a partial proposal.
 
 **Ask** cites reviewed claims by temporary ID. Odin resolves each reference
 to the saved page and its source passages. Save findings explicitly. Exact

@@ -11,6 +11,36 @@ chunk_input :: proc(chunk: Chunk) -> json.Object {
 	return result
 }
 
+// Keep every byte in order so a retry sees the same chunk. Prefer a word
+// boundary after 160 UTF-16 units, but bound even a long unbroken token.
+passage_input :: proc(piece: Chunk) -> (json.Object, []Chunk) {
+	passages := make([dynamic]Chunk)
+	start, units := 0, i64(0)
+	position := piece.start
+	space := false
+	for r, offset in piece.text {
+		if units >= 240 || (units >= 160 && space && !model.js_whitespace(r)) {
+			append(&passages, Chunk{position, position + units, piece.text[start:offset]})
+			position += units
+			start, units = offset, 0
+		}
+		units += 2 if r > 0xffff else 1
+		space = model.js_whitespace(r)
+	}
+	append(&passages, Chunk{position, position + units, piece.text[start:]})
+
+	pairs := make(json.Array, len(passages))
+	for passage, index in passages {
+		pair := make(json.Array, 2)
+		pair[0], pair[1] = f64(index + 1), passage.text
+		pairs[index] = pair
+	}
+	result := make(json.Object)
+	result["passages"] = pairs
+	result["chunkStart"] = f64(piece.start)
+	return result, passages[:]
+}
+
 // Offset entries inside a supplementary scalar are -1. Every actual slice uses
 // a scalar boundary, but published coordinates count UTF-16 units as in the vault.
 source_offsets :: proc(source: string) -> ([]int, string) {
@@ -48,7 +78,9 @@ split_chunks :: proc(state: ^State, system: string) -> ([]Chunk, string) {
 				end   = i64(boundary),
 				text  = state.input.source_text[offsets[start]:offsets[boundary]],
 			}
-			if fits(state, system, chunk_input(candidate)) {low = middle} else {high = middle - 1}
+			// The numbered retry contains the full text plus the passage IDs.
+			retry, _ := passage_input(candidate)
+			if fits(state, system, retry) {low = middle} else {high = middle - 1}
 		}
 		end := low
 		if offsets[end] < 0 {end -= 1}

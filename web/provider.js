@@ -51,12 +51,32 @@ export async function check(profile, signal, fetcher) {
   if (!Array.isArray(info.capabilities) || !info.capabilities.includes("completion") || !Number.isSafeInteger(capacity) || capacity < context) throw Error("This model does not advertise enough context for the selected request size");
   return { endpoint: base, model: profile.model, modelDigest: installed.digest, context, inputBudget: context - Math.min(4096, Math.floor(context / 3)) - 1024 };
 }
+// Claim IDs are global to this compilation. Later batches can have gaps and
+// need not contain zero. Constrain both attempts to the IDs Odin supplied.
+function groupingFormat({ candidates, maxGroups }) {
+  const ids = [...new Set(candidates.flatMap(candidate => candidate.claimIds))];
+  const group = {
+    type: "object", additionalProperties: false, required: ["title", "type", "claimIds"],
+    properties: {
+      title: { type: "string", minLength: 1, maxLength: 120 },
+      type: { type: "string", enum: ["concept", "entity", "synthesis"] },
+      tags: { type: "array", maxItems: 12, items: { type: "string", minLength: 1, maxLength: 64 } },
+      claimIds: { type: "array", minItems: 1, maxItems: Math.min(4, ids.length), items: { type: "integer", enum: ids } },
+    },
+  };
+  return {
+    type: "object", additionalProperties: false, required: ["groups"],
+    properties: { groups: { type: "array", minItems: 1, maxItems: maxGroups, items: group } },
+  };
+}
+
 export async function generate(profile, input, signal, fetcher, beforeChat) {
   const checked = await check(profile, signal, fetcher);
   if (bytes(input.system) + bytes(input.input) > checked.inputBudget) throw Error("This evidence exceeds the checked context allowance. Nothing was truncated.");
+  const format = input.role === "consolidate" ? groupingFormat(JSON.parse(input.input)) : "json";
   // The provider checks above can outlive the library snapshot.
   if (beforeChat) await beforeChat();
-  const output = await request(checked.endpoint, "/api/chat", { model: checked.model, messages: [{ role: "system", content: input.system }, { role: "user", content: input.input }], stream: false, think: false, truncate: false, shift: false, format: "json", options: { num_ctx: checked.context, num_predict: Math.min(4096, Math.floor(checked.context / 3)), temperature: 0 } }, signal, 120000, fetcher);
+  const output = await request(checked.endpoint, "/api/chat", { model: checked.model, messages: [{ role: "system", content: input.system }, { role: "user", content: input.input }], stream: false, think: false, truncate: false, shift: false, format, options: { num_ctx: checked.context, num_predict: Math.min(4096, Math.floor(checked.context / 3)), temperature: 0 } }, signal, 120000, fetcher);
   if (output.model !== checked.model || output.done !== true || output.done_reason && output.done_reason !== "stop" || output.message?.role !== "assistant" || typeof output.message.content !== "string" || bytes(output.message.content) > 128 * 1024 || output.message.tool_calls?.length)
     throw Error("The assistant did not finish a valid answer; no proposal was accepted");
   if ("tool_calls" in output.message && !Array.isArray(output.message.tool_calls)) throw Error("The assistant returned an invalid tool-call field");

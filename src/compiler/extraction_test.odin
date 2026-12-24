@@ -9,6 +9,19 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 
+// Both request formats must carry exactly the same source bytes in order.
+extraction_source :: proc(t: ^testing.T, input: json.Object) -> string {
+	if source, ok := input["source"].(string); ok {return source}
+	pairs := input["passages"].(json.Array)
+	parts := make([dynamic]string)
+	for pair, index in pairs {
+		fields := pair.(json.Array)
+		testing.expect(t, len(fields) == 2 && fields[0].(f64) == f64(index + 1))
+		append(&parts, fields[1].(string))
+	}
+	return strings.join(parts[:], "")
+}
+
 Extraction_Replies :: struct {
 	t:                        ^testing.T,
 	source:                   string,
@@ -30,11 +43,13 @@ extraction_reply :: proc(
 	value, error := model.parse_json(raw)
 	testing.expect(
 		fixture.t,
-		error == "" && value.(json.Object)["source"].(string) == fixture.source,
+		error == "" && extraction_source(fixture.t, value.(json.Object)) == fixture.source,
 	)
 	if fixture.calls == 2 {
 		marker := EXTRACT_CORRECTION if fixture.retry_marker == "" else fixture.retry_marker
 		testing.expect(fixture.t, strings.contains(system, marker))
+		testing.expect(fixture.t, strings.contains(system, EXTRACT_PASSAGES))
+		testing.expect(fixture.t, "passages" in value.(json.Object))
 	}
 	if fixture.calls == fixture.cancel_on {intrinsics.atomic_store_explicit(cancel, 1, .Relaxed)}
 	if fixture.calls > len(fixture.replies) {return "", "Unexpected correction request"}
@@ -163,13 +178,12 @@ default_context_reserves_either_retry_and_retains_every_unicode_source_boundary 
 		testing.expect(t, piece.start == end)
 		units, valid := model.utf16_length(piece.text)
 		testing.expect(t, valid && units == piece.end - piece.start)
-		for reason in ([]string{QUOTE_ABSENT, QUOTE_AMBIGUOUS}) {
-			testing.expect(t, fits(&state, correction_system(system, reason), chunk_input(piece)))
+		testing.expect(t, fits(&state, strings.concatenate({system, EXTRACT_QUOTES}), chunk_input(piece)))
+		retry, _ := passage_input(piece)
+		testing.expect(t, extraction_source(t, retry) == piece.text)
+		for reason in ([]string{EXTRACT_CORRECTION, EXTRACT_EMPTY}) {
+			testing.expect(t, fits(&state, strings.concatenate({system, reason, EXTRACT_PASSAGES}), retry))
 		}
-		testing.expect(
-			t,
-			fits(&state, strings.concatenate({system, EXTRACT_EMPTY}), chunk_input(piece)),
-		)
 		append(&joined, piece.text); end = piece.end
 	}
 	testing.expect(t, strings.join(joined[:], "") == input.source_text)
@@ -251,6 +265,44 @@ quote_correction_is_bounded_and_preserves_invalid_schema_cancel_and_call_guards 
 }
 
 @(test)
+passage_retry_binds_the_selected_occurrence_and_refuses_invalid_references :: proc(t: ^testing.T) {
+	arena: mem.Dynamic_Arena; mem.dynamic_arena_init(&arena); defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
+	quote := strings.concatenate({strings.repeat("😀", 77), " caption."})
+	block := strings.concatenate({quote, "\r\n\r\n"})
+	source := strings.repeat(block, 2)
+	first := `{"claims":[{"claim":"A finding.","quote":"Changed text."}]}`
+	valid := `{"claims":[{"claim":"Repeated caption.","passageId":2}]}`
+	for reply in ([]string{
+		valid,
+		`{"claims":[{"claim":"One.","passageId":1},{"claim":"Unknown.","passageId":3}]}`,
+		`{"claims":[{"claim":"Zero.","passageId":0}]}`,
+		`{"claims":[{"claim":"Fraction.","passageId":1.5}]}`,
+		`{"claims":[{"claim":"String.","passageId":"1"}]}`,
+		`{"claims":[{"claim":"Mixed.","passageId":1,"quote":"Changed text."}]}`,
+	}) {
+		fixture := Extraction_Replies{t = t, source = source, budget = 4096, replies = []string{first, reply}}
+		state := State {
+			options = {input_budget = fixture.budget, user_data = &fixture},
+			generate = extraction_reply,
+			started = time.tick_now(),
+		}
+		claims, error := extract(&state, "Policy.", []Chunk{{text = source, start = 17}})
+		testing.expect(t, fixture.calls == 2)
+		if reply != valid {
+			testing.expect(t, error != "" && len(claims) == 0)
+			continue
+		}
+		testing.expect(t, error == "" && len(claims) == 1, error)
+		if len(claims) != 1 {continue}
+		prefix, _ := model.utf16_length(block)
+		length, _ := model.utf16_length(quote)
+		testing.expect(t, claims[0].quote == quote && claims[0].start == 17 + prefix &&
+		               claims[0].end == 17 + prefix + length)
+	}
+}
+
+@(test)
 correction_context_reservation_preserves_every_source_scalar :: proc(t: ^testing.T) {
 	arena: mem.Dynamic_Arena; mem.dynamic_arena_init(&arena); defer mem.dynamic_arena_destroy(&arena)
 	context.allocator = mem.dynamic_arena_allocator(&arena)
@@ -264,12 +316,14 @@ correction_context_reservation_preserves_every_source_scalar :: proc(t: ^testing
 		options = {input_budget = fixture.budget},
 		started = time.tick_now(),
 	}
-	reserve := correction_system("Synthetic policy.", QUOTE_AMBIGUOUS)
+	reserve := extraction_reserve("Synthetic policy.")
 	pieces, error := split_chunks(&state, reserve)
 	testing.expect(t, error == "" && len(pieces) > 1, error)
 	joined := make([dynamic]string)
 	for piece in pieces {
-		for reason in ([]string{QUOTE_ABSENT, QUOTE_AMBIGUOUS}) {testing.expect(t, fits(&state, correction_system("Synthetic policy.", reason), chunk_input(piece)))}
+		retry, _ := passage_input(piece)
+		testing.expect(t, fits(&state, reserve, retry))
+		testing.expect(t, extraction_source(t, retry) == piece.text)
 		append(&joined, piece.text)
 	}
 	testing.expect(t, strings.join(joined[:], "") == source)

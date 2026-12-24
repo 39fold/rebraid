@@ -533,6 +533,25 @@ const calls = [], mock = async (url, options) => {
 };
 await check(profile, undefined, mock); await generate(profile, prepared.request, undefined, mock);
 const chat = JSON.parse(calls.find(item => item.path === "/api/chat").options.body); assert.equal(chat.truncate, false); assert.equal(chat.shift, false); assert.equal(chat.stream, false);
+assert.equal(chat.format, "json");
+for (const { claimIds, maxGroups, allowed } of [
+  { claimIds: [[0]], maxGroups: 1, allowed: [0] },
+  { claimIds: [[5, 9], [12, 5], [17, 31]], maxGroups: 2, allowed: [5, 9, 12, 17, 31] },
+]) {
+  const input = JSON.stringify({ candidates: claimIds.map(ids => ({ claimIds: ids })), maxGroups });
+  for (const system of ["Group the findings.", "The previous grouping was rejected."]) {
+    await generate(profile, { role: "consolidate", system, input }, undefined, mock);
+    const request = JSON.parse(calls.at(-1).options.body);
+    assert.equal(request.messages[1].content, input);
+    const { format } = request, groups = format.properties.groups;
+    assert.deepEqual(format.required, ["groups"]);
+    assert.equal(groups.minItems, 1); assert.equal(groups.maxItems, maxGroups);
+    assert.ok(groups.items.required.includes("claimIds"));
+    const refs = groups.items.properties.claimIds;
+    assert.equal(refs.minItems, 1); assert.equal(refs.maxItems, Math.min(4, allowed.length));
+    assert.deepEqual(refs.items, { type: "integer", enum: allowed });
+  }
+}
 const oldServer = async () => new Response('{"version":"0.12.5"}'); await assert.rejects(check(profile, undefined, oldServer), /0.12.6/);
 const changed = async (url, options) => new URL(url).pathname === "/api/tags" ? new Response(JSON.stringify({ models: [{ name: profile.model, digest: "b".repeat(64), size: 1 }] })) : mock(url, options);
 await assert.rejects(generate(profile, prepared.request, undefined, changed), /changed/);
@@ -1457,7 +1476,9 @@ test("URL caption import binds Odin metadata, preserves timing, cache, reload an
   const failed = compilation(), beforeFailure = new Map(engine.files());
   for (let attempt = 0; attempt < 2; attempt++) {
     const output = engine.command(failed); assert.equal(output.request.role, "extract");
-    assert.equal(JSON.parse(output.request.input).source, quote);
+    const context = JSON.parse(output.request.input);
+    if (attempt === 0) assert.equal(context.source, quote);
+    else assert.deepEqual(context.passages, [[1, quote]]);
     failed.capture = output.capture; failed.responses.push({ ...output.request, reply: JSON.stringify({ claims: [{ claim, quote: "Alpha 😀." }] }) });
   }
   assert.throws(() => engine.command(failed), /multiple passages.*one correction/);
@@ -1472,9 +1493,14 @@ test("URL caption import binds Odin metadata, preserves timing, cache, reload an
     compile.capture = output.capture; roles.push(output.request.role);
     const context = JSON.parse(output.request.input); let reply;
     if (output.request.role === "extract") {
-      assert.equal(context.source, quote);
-      if (roles.length === 2) assert.ok(output.request.system.includes("previous extraction was discarded"));
-      reply = { claims: [{ claim, quote: roles.length === 1 ? "Alpha 😀." : quote }] };
+      if (roles.length === 1) {
+        assert.equal(context.source, quote);
+        reply = { claims: [{ claim, quote: "Alpha 😀. Alpha 😀." }] };
+      } else {
+        assert.ok(output.request.system.includes("previous extraction was discarded"));
+        assert.deepEqual(context.passages, [[1, quote]]);
+        reply = { claims: [{ claim, passageId: 1 }] };
+      }
     } else if (output.request.role === "consolidate") reply = { groups: [{ title: "Repeated caption", type: "concept", tags: [], claimIds: [0] }] };
     else if (output.request.role === "integrate") reply = { decisions: [{ group: 0, action: "new", pageId: null }] };
     else reply = { paragraphs: [{ text: claim, evidenceIds: [0], operation: "append" }], links: [] };
