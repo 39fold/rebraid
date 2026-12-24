@@ -79,7 +79,12 @@ validates the metadata and VTT before saving to the initiating library.
 | Commands and backup | 16 MiB per command or write plan, 140 MiB tar input |
 | Ask | 30 paragraphs and references, 2,000 UTF-16 units per paragraph, 10,000 per answer |
 | Compilation | 32 chunks, 256 claims, 128 calls, 10 minutes across the task |
-| Ollama | 15 s per check, 2 min per reply, 10 min per task |
+| Ollama | 15 s per Settings check, 30 s per task check, 2 min per Ask reply, 5 min per Wiki reply |
+
+Ask shares the ten-minute task limit. Wiki progress reports model
+checks, waiting and incoming data. The worker validates the entire
+[stream](https://docs.ollama.com/api/streaming) before passing any text to
+Odin. The 1 MiB response limit covers all records combined.
 
 ## Future work
 

@@ -62,6 +62,7 @@ at and beyond the boundary, including existing records.
   Use `check-video URL [language]` only for an authorised public URL.
   The [capture trial](../tests/browser/capture.html) covers the loaded transcript only.
 - **Assistant.** Exercise corrections, cancellation and deadlines.
+  Reject incomplete streams without saving a proposal.
   For a live trial, record the model and context. Compare citations, coverage
   and caveats with the source.
 

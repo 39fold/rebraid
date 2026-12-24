@@ -134,7 +134,19 @@ function link(kind, id, title) { return el("a", title, { href: `#item/${kind}/${
 function evidenceLink(citation, title = "Read source passage") {
   const a = el("a", title, { href: `#evidence/${citation.sourceHash}/${citation.start}/${citation.end}` }); return a;
 }
+// Keep the clock out of the live region. Only phase changes need announcing.
+function renderTaskActivity() {
+  const task = modelTaskView, activity = $("task-activity");
+  activity.hidden = !task?.phase || task.state !== "running" || task.cancelRequested || task.libraryId !== catalog?.id;
+  if (activity.hidden) return;
+  const seconds = Math.floor((performance.now() - task.lastActivity) / 1000);
+  let text = task.phase === "receiving" ? `Last data received ${seconds}s ago.` : `Waiting ${seconds}s.`;
+  if (seconds >= 30 && task.phase === "waiting") text += " Ollama may be loading the model or handling another request.";
+  activity.textContent = text;
+}
+
 function renderModelFeedback() {
+  renderTaskActivity();
   const task = $("task"), focused = document.activeElement;
   const ownedFocus = focused !== document.body && (task.contains(focused) || focused === modelSourceView?.button);
   if (!modelTaskView || modelTaskView.libraryId !== catalog?.id && !modelBusy) {
@@ -847,10 +859,15 @@ async function runModel(command, done) {
   const origin = generation, originLibrary = catalog?.id; modelBusy = true;
   const task = modelTaskView = { libraryId: originLibrary, sourceHash: command.sourceHash, state: "running", message: command.op === "ask" ? "Reading the relevant Wiki evidence…" : "Preparing proposed Wiki pages…" };
   renderModelFeedback();
-  try { const result = await rpc({ ...command, vaultId: originLibrary }, ({ stage, request }) => {
-      if (modelTaskView !== task) return;
+  const clock = command.op === "compile" ? setInterval(renderTaskActivity, 1000) : null;
+  try { const result = await rpc({ ...command, vaultId: originLibrary }, ({ stage, request, phase }) => {
+      if (modelTaskView !== task || task.cancelRequested) return;
+      task.lastActivity = performance.now();
+      if (phase === "receiving" && task.phase === phase && task.step === request) return;
+      task.phase = phase; task.step = request;
+      const activity = { checking: " Checking the selected model.", waiting: " Waiting for Ollama.", receiving: " Receiving a reply." };
       const labels = { extract: "Reading the source…", consolidate: "Organizing the evidence…", integrate: "Connecting to your Wiki…", rewrite: "Preparing a review…", ask: "Checking your question against the Wiki…" };
-      task.message = (labels[stage] ?? "Working with your evidence…") + (Number.isSafeInteger(request) && request > 0 ? ` Step ${request}.` : ""); renderModelFeedback();
+      task.message = (labels[stage] ?? "Working with your evidence…") + (Number.isSafeInteger(request) && request > 0 ? ` Step ${request}.` : "") + (activity[phase] ?? ""); renderModelFeedback();
     });
     await refresh(); if (catalog?.id !== originLibrary) { clearModelFeedback(); say("This result belongs to the previous library"); return; }
     if (origin === generation && !reviewDirty && !dialog.open) { done(result); clearModelFeedback(); } else {
@@ -865,10 +882,11 @@ async function runModel(command, done) {
   catch (error) {
     const stopped = task.cancelRequested && error.message === "Cancelled; no new proposal was saved";
     task.state = stopped ? "stopped" : error.code === "SETUP" ? "setup" : "failed";
+    const progress = error.code === "TIMEOUT" && !task.cancelRequested ? task.message : "";
     task.message = stopped ? "Assistant task stopped." : command.op === "ask" ? "Your question needs attention." : "Wiki preparation needs attention.";
-    task.error = stopped ? "" : error.message; renderModelFeedback();
+    task.error = stopped ? "" : [progress, error.message].filter(Boolean).join(" "); renderModelFeedback();
   }
-  finally { modelBusy = false; renderModelFeedback(); }
+  finally { clearInterval(clock); modelBusy = false; renderModelFeedback(); }
 }
 const answerViews = new Map();
 function openAnswer(answer) {

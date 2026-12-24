@@ -1,6 +1,6 @@
 import { createEngine } from "./engine.js";
 import { openStore } from "./storage.js";
-import { check, models, generate } from "./provider.js";
+import { check, checkForTask, models, generate } from "./provider.js";
 
 globalThis.window = globalThis; // Official Odin runtime's global, no DOM is used.
 let store, engine, wasm, initialized = false, opening = null, mutation = Promise.resolve(), active = null, preview = null;
@@ -76,7 +76,7 @@ async function modelTask(message, notify) {
   if (active) throw Error("Finish or cancel the current assistant task first");
   const controller = new AbortController(); active = controller;
   const limit = 10 * 60 * 1000, deadline = Date.now() + limit;
-  const timeout = Error("This assistant task reached its ten-minute limit");
+  const timeout = Object.assign(Error("This assistant task reached its ten-minute limit"), { code: "TIMEOUT" });
   const timer = setTimeout(() => controller.abort(timeout), limit);
   const guard = () => {
     if (Date.now() >= deadline) controller.abort(timeout);
@@ -91,7 +91,7 @@ async function modelTask(message, notify) {
     };
     const profile = await store.settings(); if (!profile) { const error = Error("Set up your assistant once to continue"); error.code = "SETUP"; throw error; }
     await checkCurrent();
-    const checked = await check(profile, controller.signal);
+    const checked = await checkForTask(profile, controller.signal);
     const taskId = uuid(), command = fresh({ ...message, vaultId: captured.id, inputBudget: checked.inputBudget, expectedRevision: captured.revision });
     if (command.op === "compile") command.responses = [];
     for (let count = 0; count <= 128; count++) {
@@ -117,8 +117,18 @@ async function modelTask(message, notify) {
       }
       command.capture = output.capture;
       if (command.op === "ask" && output.answerCorrection === true) command.answerCorrection = true;
-      notify({ stage: output.request.role, request: count + 1 });
-      const reply = await generate(checked, output.request, controller.signal, undefined, checkCurrent);
+      const step = { stage: output.request.role, request: count + 1 };
+      const wiki = command.op === "compile";
+      notify(wiki ? { ...step, phase: "checking" } : step);
+      let nextUpdate = 0;
+      const reply = await generate(checked, output.request, controller.signal, undefined, async () => {
+        await checkCurrent();
+        if (wiki) notify({ ...step, phase: "waiting" });
+      }, () => {
+        if (!wiki || controller.signal.aborted || performance.now() < nextUpdate) return;
+        nextUpdate = performance.now() + 1000;
+        notify({ ...step, phase: "receiving" });
+      });
       if (command.op === "ask") command.response = reply;
       else command.responses.push({ ...output.request, reply });
     }

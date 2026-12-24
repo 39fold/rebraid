@@ -896,12 +896,22 @@ test("rendered assistant failure persists through toast expiry and navigation, w
     await waitFor(()=>calls===1&&release,"Start synthetic assistant request");assert.ok(prepare.disabled);assertFocus(app().getElementById("cancel-task"),"Preparation start");
     app().getElementById("dialog").dispatchEvent(new frame.contentWindow.Event("close"));assertFocus(app().getElementById("cancel-task"),"Late dialog close during preparation");
     prepare.click();assert.equal(calls,1,"Disabled Prepare cannot start another model task");
+    const activity = app().getElementById("task-activity");
+    release({progress:{stage:"extract",request:1,phase:"checking"}});
+    assert.ok(app().getElementById("task-status").textContent.includes("Checking the selected model"));
+    release({progress:{stage:"extract",request:1,phase:"waiting"}});
+    assert.ok(app().getElementById("task-status").textContent.includes("Waiting for Ollama"));
+    assert.ok(!activity.hidden && activity.textContent.includes("Waiting"));
+    release({progress:{stage:"extract",request:1,phase:"receiving"}});
+    assert.ok(activity.textContent.includes("Last data received"));
+    assertFocus(app().getElementById("cancel-task"),"Streaming must not move focus");
     release({progress:{stage:"extract",request:2}});assert.ok(app().getElementById("task-status").textContent.includes("Step 2"));
     app().getElementById("ask").click();fill("Your question","Synthetic busy-task question");
     [...app().querySelectorAll("dialog button")].find(node=>node.textContent==="Ask").click();
     await waitFor(()=>!app().querySelector("dialog[open]")&&toasts.length>0,"Unrelated busy-task toast");
     app().getElementById("cancel-task").focus();const reply=release;release=null;reply({error:"Synthetic evidence validation failure"});
     await waitFor(()=>app().getElementById("task").dataset.state==="failed"&&!prepare.disabled,"Persistent preparation failure");
+    assert.ok(activity.hidden);
     for(const expire of toasts)expire();
     assert.equal(app().getElementById("task-error").textContent,"Synthetic evidence validation failure");assert.ok(!app().getElementById("task").hidden);
     assert.equal(app().getElementById("task-error").getAttribute("role"),"alert");assertFocus(app().getElementById("dismiss-task"),"Preparation failure");
@@ -917,6 +927,12 @@ test("rendered assistant failure persists through toast expiry and navigation, w
     click("Set up assistant");await waitFor(()=>app().querySelector("dialog[open]")&&app().getElementById("dialog-title").textContent==="Settings");
     app().getElementById("close-dialog").click();await waitFor(()=>!app().querySelector("dialog[open]"));assert.equal(calls,3,"Opening Settings must not retry generation");
     click("Dismiss");assert.ok(app().getElementById("task").hidden);assert.ok(!prepare.disabled);
+    prepare.click();await waitFor(()=>calls===4&&release);
+    release({progress:{stage:"consolidate",request:7}});
+    const timeoutReply=release;release=null;timeoutReply({error:"Timed out after 300 seconds while waiting for the model's reply.",code:"TIMEOUT"});
+    await waitFor(()=>app().getElementById("task").dataset.state==="failed"&&!prepare.disabled);
+    assert.ok(app().getElementById("task-error").textContent.includes("Organizing the evidence… Step 7. Timed out after 300 seconds"));
+    click("Dismiss");
   }finally{if(release)release({error:"Synthetic fixture stopped"});prototype.postMessage=original;frame.contentWindow.setTimeout=schedule;}
 });
 
@@ -1332,6 +1348,10 @@ test("module worker bounds Ask correction, rejects transport and JSON retries, a
           self.postMessage({fixturePaused:true});
           await new Promise(resolve => { releaseReply = resolve; });
         }
+        if (mode === "partial-wiki") {
+          if (!request.stream) throw Error("Expected a streamed Wiki request");
+          return Response.json({ model:"synthetic:local", done:false, message:{role:"assistant",content:"Private partial reply"} });
+        }
         if (mode === "transport") throw TypeError("Synthetic connection failure");
         if (mode === "cancel" && calls === 2) {
           self.postMessage({fixtureWaiting:true});
@@ -1366,8 +1386,10 @@ test("module worker bounds Ask correction, rejects transport and JSON retries, a
   `;
   const blob = URL.createObjectURL(new Blob([fixture, adapted, controls], { type: "text/javascript" }));
   const worker = new Worker(blob, { type: "module" }), pending = new Map(); let sequence = 0, cancelWaiting = false;
+  const phases = [];
   let paused = false;
   worker.onmessage = ({ data }) => {
+    if (data.progress?.phase) phases.push(data.progress);
     if (data.fixturePaused) { paused = true; return; }
     if (data.fixtureWaiting && cancelWaiting) { worker.postMessage({ command: { op: "cancel" } }); return; }
     const request = pending.get(data.requestId); if (!request || data.progress) return;
@@ -1422,6 +1444,12 @@ test("module worker bounds Ask correction, rejects transport and JSON retries, a
     }
     const saved = await mutate("intake", { title: "After timeout", fileName: "another.txt", original: toBase64(new TextEncoder().encode("Independent save")) });
     assert.ok((await send({ op: "library" })).items.some(item => item.id === saved.id));
+    const savedFiles = await send({ op: "backup", vaultId });
+    await send({ op: "fixture-mode", mode: "partial-wiki" });
+    await assert.rejects(send({ op: "compile", sourceHash: saved.id, vaultId }), /did not finish/);
+    assert.deepEqual(phases, ["checking", "waiting", "receiving"].map(phase => ({ stage: "extract", request: 1, phase })));
+    assert.equal((await send({ op: "fixture-stats" })).calls, 1);
+    assert.deepEqual(await send({ op: "backup", vaultId }), savedFiles, "A partial reply must never change the library");
     const peer = new Worker(blob, { type: "module" });
     const client = createRequests(peer, { timeout: () => 20000 });
     peer.onmessage = ({ data }) => client.receive(data);
@@ -1655,6 +1683,75 @@ test("rendered local-helper instructions preserve drafts, visible Stop and file 
   const oldConfirm = frame.contentWindow.confirm; let confirmations = 0;
   try { frame.contentWindow.confirm = () => { confirmations++; return false; }; app().getElementById("close-dialog").click(); assert.ok(app().querySelector("dialog[open]")); assert.equal(confirmations, 1); frame.contentWindow.confirm = () => true; app().getElementById("close-dialog").click(); }
   finally { frame.contentWindow.confirm = oldConfirm; }
+});
+
+test("Wiki streaming joins split Unicode and rejects unsafe or incomplete replies", async () => {
+  const profile = { endpoint: "http://127.0.0.1:11434", model: "fixture", modelDigest: "a".repeat(64) };
+  const input = { role: "extract", system: "Test", input: "{}" };
+  const first = { model: "fixture", done: false, message: { role: "assistant", content: '{"text":"😀' } };
+  const last = { model: "fixture", done: true, done_reason: "stop", message: { role: "assistant", content: '"}' } };
+  let updates = 0;
+  const run = (...records) => generate(profile, input, undefined, async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path === "/api/version") return Response.json({ version: "0.12.6" });
+    if (path === "/api/tags") return Response.json({ models: [{ name: profile.model, digest: profile.modelDigest, size: 1 }] });
+    if (path === "/api/show") return Response.json({ capabilities: ["completion"], model_info: { "general.architecture": "test", "test.context_length": 8192 } });
+    assert.equal(JSON.parse(options.body).stream, true);
+    const data = new TextEncoder().encode(records.map(record => JSON.stringify(record)).join("\r\n"));
+    const cut = data.indexOf(240) + 1;
+    return new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(data.slice(0, cut)); controller.enqueue(data.slice(cut)); controller.close();
+    } }));
+  }, undefined, (...args) => { assert.equal(args.length, 0); updates++; });
+  assert.equal(await run(first, last), '{"text":"😀"}'); assert.equal(updates, 2);
+  await assert.rejects(run(first), /did not finish/);
+  await assert.rejects(run(first, last, last), /did not finish/);
+  await assert.rejects(run(first, { ...last, done_reason: "length" }), /did not finish/);
+  await assert.rejects(run({ ...first, model: "different" }, last), /did not finish/);
+  await assert.rejects(run({ ...first, remote_host: "remote" }, last), /remote/);
+  await assert.rejects(run({ ...first, message: { ...first.message, tool_calls: [{}] } }, last), /tool-call/);
+  const large = { ...first, message: { ...first.message, content: "x".repeat(70000) } };
+  await assert.rejects(run(first, large, large, last), /did not finish/);
+  await assert.rejects(run(first, ...Array(16).fill(large), last), /supported bound/);
+});
+
+test("Ollama deadlines distinguish model checks, slow Wiki replies, stalled bodies and cancellation", async () => {
+  const profile = { endpoint: "http://127.0.0.1:11434", model: "fixture", modelDigest: "b".repeat(64) };
+  const original = AbortSignal.timeout;
+  let timer, limit, chats = 0;
+  AbortSignal.timeout = ms => { limit = ms; timer = new AbortController(); return timer.signal; };
+  try {
+    for (const mode of ["check", "slow", "stalled", "cancel", "ask"]) {
+      const task = new AbortController(), calls = [], role = mode === "ask" ? "ask" : "extract";
+      const mock = async (url, { signal }) => {
+        const path = new URL(url).pathname;
+        calls.push([path, limit]);
+        if (path === "/api/version") return Response.json({ version: "0.12.6" });
+        if (path === "/api/tags") return Response.json({ models: [{ name: profile.model, digest: profile.modelDigest, size: 1 }] });
+        if (path === "/api/show") {
+          if (mode === "check") { timer.abort(); throw signal.reason; }
+          return Response.json({ capabilities: ["completion"], model_info: { "general.architecture": "test", "test.context_length": 8192 } });
+        }
+        chats++;
+        if (mode === "cancel") { task.abort(); throw signal.reason; }
+        if (mode === "stalled") return new Response(new ReadableStream({
+          pull(controller) { timer.abort(); controller.error(signal.reason); },
+        }));
+        // Simulate a reply arriving after the old two-minute cutoff.
+        if (mode === "slow" && limit <= 120000) { timer.abort(); throw signal.reason; }
+        return Response.json({ model: profile.model, done: true, message: { role: "assistant", content: "{}" } });
+      };
+      const reply = generate(profile, { role, system: "Test", input: "{}" }, task.signal, mock);
+      if (mode === "check") await assert.rejects(reply, /30 seconds.*checking the selected model/);
+      else if (mode === "stalled") await assert.rejects(reply, /300 seconds.*model's reply/);
+      else if (mode === "cancel") await assert.rejects(reply, /Cancelled/);
+      else assert.equal(await reply, "{}");
+      const expected = [["/api/version", 30000], ["/api/tags", 30000], ["/api/show", 30000]];
+      if (mode !== "check") expected.push(["/api/chat", role === "ask" ? 120000 : 300000]);
+      assert.deepEqual(calls, expected);
+    }
+    assert.equal(chats, 4);
+  } finally { AbortSignal.timeout = original; }
 });
 
 test("model discovery normalizes localhost and preserves selection across failures and stale replies", async () => {
