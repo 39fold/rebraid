@@ -347,6 +347,6 @@ for value in 0 241 invalid; do
   [[ "$code" == 1 ]] || fail "Timeout $value: expected refusal; observed exit $code"
   read_report "$diagnostics/invalid-timeout-$value.log"
   jq -e '.result == "failed" and .exitCode == 1' "$current_report/run.json" >/dev/null
-  grep -q 'must be an integer from 1 to 240' "$diagnostics/invalid-timeout-$value.log"
+  grep -q 'REBRAID_BROWSER_TIMEOUT_SECONDS must be an integer from 1 to 240' "$diagnostics/invalid-timeout-$value.log"
   echo "PASS: invalid timeout $value refuses before launching tools"
 done
