@@ -78,9 +78,9 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-browser_timeout=${SOURCEGROVE_BROWSER_TIMEOUT_SECONDS:-240}
+browser_timeout=${REBRAID_BROWSER_TIMEOUT_SECONDS:-240}
 if [[ ! "$browser_timeout" =~ ^[1-9][0-9]{0,2}$ ]] || ((browser_timeout > 240)); then
-  echo 'SOURCEGROVE_BROWSER_TIMEOUT_SECONDS must be an integer from 1 to 240.' >&2
+  echo 'REBRAID_BROWSER_TIMEOUT_SECONDS must be an integer from 1 to 240.' >&2
   exit 1
 fi
 
