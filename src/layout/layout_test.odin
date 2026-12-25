@@ -14,6 +14,9 @@ invalid_configuration_and_moves_preserve_state :: proc(t: ^testing.T) {
 	testing.expect(t, state.node_count == 3 && state.positions == before)
 	testing.expect(t, !add_edge(&state, -1, 0))
 	testing.expect(t, !add_edge(&state, 0, 3))
+	testing.expect(t, !add_edge(&state, 0, 1, -0.1))
+	testing.expect(t, !add_edge(&state, 0, 1, 1.1))
+	testing.expect(t, !add_edge(&state, 0, 1, math.nan_f64()))
 	testing.expect(t, !move(&state, -1, 0, 0, true))
 	testing.expect(t, !move(&state, 3, 0, 0, true))
 	testing.expect(t, !move(&state, 0, math.nan_f64(), 0, true))
@@ -116,6 +119,22 @@ empty_and_single_node_graphs_are_valid :: proc(t: ^testing.T) {
 	testing.expect(t, reset(&state, 1))
 	testing.expect(t, state.positions[0] == Vec2{})
 	testing.expect(t, step(&state) == 0 && !state.active)
+}
+
+@(test)
+greater_passage_overlap_pulls_the_same_pair_closer :: proc(t: ^testing.T) {
+	state: State
+	previous := WORLD_LIMIT * WORLD_LIMIT
+	for overlap in ([]f64{0, 0.25, 0.5, 1}) {
+		testing.expect(t, reset(&state, 2) && add_edge(&state, 0, 1, overlap))
+		testing.expect(t, add_edge(&state, 1, 0, 1))
+		testing.expect(t, state.edge_count == 1)
+		for _ in 0 ..< MAX_TICKS {step(&state)}
+		x := state.positions[0].x - state.positions[1].x
+		y := state.positions[0].y - state.positions[1].y
+		testing.expect(t, x*x + y*y < previous)
+		previous = x*x + y*y
+	}
 }
 
 @(test)

@@ -98,11 +98,11 @@ profile="$run_work/profile"
 "$chrome" --version | tee "$report/chrome-version.log"
 "$driver" --version | tee "$report/driver-version.log"
 # Track compilation separately so cancellation terminates its descendants.
-setsid odin build build.odin -file -vet -warnings-as-errors -out:"$run_work/sourcegrove-ci" &
+setsid odin build build.odin -file -vet -warnings-as-errors -out:"$run_work/rebraid-ci" &
 server_pid=$!
 wait "$server_pid"
 server_pid=''
-setsid "$run_work/sourcegrove-ci" test-browser >"$report/preview.log" 2>&1 &
+setsid "$run_work/rebraid-ci" test-browser >"$report/preview.log" 2>&1 &
 server_pid=$!
 url=''
 for ((attempt=0; attempt<120; attempt++)); do

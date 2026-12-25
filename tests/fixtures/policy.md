@@ -1,4 +1,4 @@
-# Sourcegrove compilation policy
+# Rebraid compilation policy
 
 Maintain a readable research wiki from sources selected by the user. Prefer a few coherent pages over duplicates. Use stable titles and link related concepts across domains when the evidence supports a useful comparison.
 

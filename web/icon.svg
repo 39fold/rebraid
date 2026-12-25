@@ -1,1 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" rx="12" fill="#bed5ac"/><path d="M20 31V19M20 24C8 24 8 10 8 10s13-1 12 14Zm0-5C20 8 32 8 32 8s2 12-12 11Z" fill="none" stroke="#17231b" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <title>Rebraid</title>
+  <rect width="100" height="100" rx="22" fill="#ffe878"/>
+  <path fill="#062f29" transform="translate(5 5) scale(.9)" d="M14 18H23C39 18 44 32 56 44L46 53C36 43 33 32 23 32H14A7 7 0 0 1 14 18Z
+    M14 43H22Q26 43 30 41L38 52Q31 57 22 57H14A7 7 0 0 1 14 43Z
+    M51 29Q62 18 76 18H86A7 7 0 0 1 86 32H76Q66 32 59 40Z
+    M14 68H25C46 68 51 43 76 43H86A7 7 0 0 1 86 57H76C57 57 52 82 25 82H14A7 7 0 0 1 14 68Z
+    M57 73L68 62Q72 68 78 68H86A7 7 0 0 1 86 82H78Q66 82 58 73Z"/>
+</svg>

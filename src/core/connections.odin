@@ -139,6 +139,8 @@ lead_passage :: proc(loaded: View, end: json.Object) -> (string, bool) {
 	quote, ok := source_passage(item, number(end["start"]), number(end["end"]))
 	return quote, ok && quote == text(end["quote"])
 }
+MAX_LEAD_NOTE_BYTES :: 8000
+
 lead_records :: proc(state: ^State, loaded: View) -> (json.Array, string) {
 	raw, found := state.files["connection-leads.json"]
 	if !found {return make(json.Array), ""}
@@ -165,7 +167,7 @@ lead_records :: proc(state: ^State, loaded: View) -> (json.Array, string) {
 				   text(lead["createdAt"]),
 			   ) {return nil, "Saved lead status or time is invalid"}
 		if note, note_ok := lead["note"].(string);
-		   !note_ok || len(note) > 8000 {return nil, "Saved lead note is invalid"}
+		   !note_ok || len(note) > MAX_LEAD_NOTE_BYTES {return nil, "Saved lead note is invalid"}
 		ids[id] = true
 		for key in ([]string{"a", "b"}) {
 			end, end_ok := lead[key].(json.Object)
@@ -238,9 +240,61 @@ suggestions :: proc(state: ^State, loaded: View, command: json.Object) -> json.O
 	for lead in candidates[:min(3, len(candidates))] {append(&result, lead_object(lead))}
 	return success(result)
 }
+lead_note :: proc(value: json.Value) -> (string, string) {
+	// The draft validator folds CRLF to LF. Count the stored bytes first so
+	// its larger UTF-16 limit cannot obscure the note-specific error.
+	raw := text(value)
+	if len(raw) - strings.count(raw, "\r\n") > MAX_LEAD_NOTE_BYTES {
+		return "", "Shorten the lead note to 8000 UTF-8 bytes or fewer"
+	}
+	note, error := portable.review_draft_body(value)
+	if error != "" {return "", "Use plain text for the lead note"}
+	return note, ""
+}
+
+save_leads :: proc(state: ^State, command: json.Object, items: json.Array, result: json.Value) -> json.Object {
+	root := obj()
+	root["formatVersion"], root["leads"] = f64(1), items
+	writes := make(json.Array)
+	write(state, &writes, "connection-leads.json", join(encode(root), "\n"))
+	return plan(state, command, writes, result)
+}
+
+change_saved_lead :: proc(state: ^State, loaded: View, command: json.Object) -> json.Object {
+	items, error := lead_records(state, loaded)
+	if error != "" {return failure(error)}
+	removing := text(command["op"]) == "remove-lead"
+	expected, supplied := command["expectedNote"].(string)
+	for value, index in items {
+		lead := value.(json.Object)
+		if text(lead["id"]) != text(command["leadId"]) {continue}
+		if !supplied || text(lead["note"]) != expected {
+			if removing {return failure("This note changed. Reload to review it before removing the lead.")}
+			return failure("This note changed. Copy your text and reload before editing it.")
+		}
+		if removing {
+			ordered_remove(&items, index)
+			return save_leads(state, command, items, true)
+		}
+		note, note_error := lead_note(command["note"])
+		if note_error != "" {return failure(note_error)}
+		if note == expected {return success(lead)}
+		lead["note"] = note
+		items[index] = lead
+		return save_leads(state, command, items, lead)
+	}
+	if removing {return failure("This lead is no longer saved. Reload to see the current leads.")}
+	return failure("This lead is no longer saved. Copy your note before closing.")
+}
+
 keep_lead :: proc(state: ^State, loaded: View, command: json.Object) -> json.Object {
 	items, error := lead_records(state, loaded)
 	if error != "" {return failure(error)}
+	note := ""
+	if value, supplied := command["note"]; supplied {
+		note, error = lead_note(value)
+		if error != "" {return failure(error)}
+	}
 	a, a_ok := command["a"].(json.Object); b, b_ok := command["b"].(json.Object)
 	if !a_ok || !b_ok {return failure("Choose both sides of the connection")}
 	for end in ([]json.Object{a, b}) {
@@ -277,32 +331,33 @@ keep_lead :: proc(state: ^State, loaded: View, command: json.Object) -> json.Obj
 			   text(left["id"]),
 			   text(right["kind"]),
 			   text(right["id"]),
-		   ) {return success(known)}
+		   ) {
+			if note != "" && note != text(known["note"]) {
+				return failure("This lead is already saved. Copy your note and edit the lead in Connections.")
+			}
+			return success(known)
+		}
 	}
 	if len(items) >= 1000 {return failure("This library already has 1000 kept leads")}
 	lead := obj(
 
 	); lead["id"], lead["createdAt"], lead["status"], lead["a"], lead["b"] = command["id"], command["now"], "tentative", a, b
-	lead["note"] = ""
-	if note, exists := command["note"];
-	   exists {value, note_error := portable.review_draft_body(note); if note_error != "" || len(value) > 8000 {return failure("The lead note is too long")}; lead["note"] = value}
+	lead["note"] = note
 	append(&items, lead)
-	root := obj(); root["formatVersion"], root["leads"] = f64(1), items
-	writes := make(
-		json.Array,
-	); write(state, &writes, "connection-leads.json", join(encode(root), "\n"))
-	return plan(state, command, writes, lead)
+	return save_leads(state, command, items, lead)
 }
-remove_lead :: proc(state: ^State, loaded: View, command: json.Object) -> json.Object {
-	items, error := lead_records(state, loaded)
-	if error != "" {return failure(error)}
-	remaining := make(json.Array)
-	for value in items {if text(value.(json.Object)["id"]) != text(command["leadId"]) {append(&remaining, value)}}
-	root := obj(); root["formatVersion"], root["leads"] = f64(1), remaining
-	writes := make(
-		json.Array,
-	); write(state, &writes, "connection-leads.json", join(encode(root), "\n"))
-	return plan(state, command, writes, true)
+add_page_springs :: proc(positions: ^layout.State, indices: map[string]int, leads: json.Array) -> bool {
+	for value in leads {
+		lead := value.(json.Object)
+		a, b := lead["a"].(json.Object), lead["b"].(json.Object)
+		if text(a["kind"]) != "page" || text(b["kind"]) != "page" {continue}
+		i, found_a := indices[text(a["id"])]
+		j, found_b := indices[text(b["id"])]
+		if !found_a || !found_b {continue}
+		overlap := passage_overlap(text(a["quote"]), text(b["quote"]))
+		if !layout.add_edge(positions, i, j, overlap) {return false}
+	}
+	return true
 }
 connections :: proc(state: ^State, loaded: View) -> json.Object {
 	leads, error := lead_records(state, loaded)
@@ -320,38 +375,74 @@ connections :: proc(state: ^State, loaded: View) -> json.Object {
 	nodes := make(json.Array); edges := make(json.Array)
 	positions: layout.State
 	if !layout.reset(&positions, len(loaded.pages)) {return failure("The map exceeds its bounds")}
+	by_title := make(map[string]int)
+	indices := make(map[string]int)
+	for page, i in loaded.pages {
+		key, _ := portable.title_key(page.node.title)
+		by_title[key] = i
+		indices[page.node.id] = i
+	}
 	for page, index in loaded.pages {
+		if len(page.links) == 0 {continue}
+		relations, _ := portable.array(page.fields, "relationships", 50, true)
+		target_keys := make([]string, len(relations))
+		for value, i in relations {
+			target_keys[i], _ = portable.title_key(text(value.(json.Object)["target"]))
+		}
+		// Multiple spellings of a link resolve to one page. Keep every typed relationship.
+		seen: [layout.MAX_NODES]bool
 		for link in page.links {
-			for target, other in loaded.pages {
-				if link != target.node.title {continue}
-				if !layout.add_edge(
-					&positions,
-					index,
-					other,
-				) {return failure("The map exceeds its relationship bound")}
-				relations, _ := portable.array(page.fields, "relationships", 50, true)
-				typed := false
-				for value in relations {
-					relation := value.(json.Object)
-					if text(relation["target"]) != target.node.title {continue}
-					typed = true; hashes, _ := portable.array(relation, "pageHashes", 4)
-					current :=
-						false; for hash in hashes {if text(hash) == target.node.hash {current = true}}
-					if confirmed := text(relation["confirmedBodyHash"]);
-					   confirmed != "" &&
-					   confirmed != portable.digest(page.node.body) {current = false}
-					edge := obj(
-
-					); edge["from"], edge["to"], edge["type"], edge["explanation"], edge["stale"] = page.node.id, target.node.id, relation["type"], relation["explanation"], !current
-					append(&edges, edge)
-				}
-				if !typed {edge := obj(); edge["from"], edge["to"], edge["type"], edge["stale"] = page.node.id, target.node.id, "wiki_link", false; append(&edges, edge)}
+			key, _ := portable.title_key(link)
+			other, found := by_title[key]
+			if !found || seen[other] {continue}
+			seen[other] = true
+			if !layout.add_edge(&positions, index, other) {
+				return failure("The map exceeds its relationship bound")
+			}
+			target := loaded.pages[other].node
+			typed := false
+			for value, i in relations {
+				if target_keys[i] != key {continue}
+				typed = true
+				relation := value.(json.Object)
+				hashes, _ := portable.array(relation, "pageHashes", 4)
+				current := false
+				for hash in hashes {if text(hash) == target.hash {current = true}}
+				if confirmed := text(relation["confirmedBodyHash"]);
+				   confirmed != "" && confirmed != portable.digest(page.node.body) {current = false}
+				edge := obj()
+				edge["from"], edge["to"] = page.node.id, target.id
+				edge["type"], edge["explanation"] = relation["type"], relation["explanation"]
+				edge["stale"] = !current
+				append(&edges, edge)
+			}
+			if !typed {
+				edge := obj()
+				edge["from"], edge["to"] = page.node.id, target.id
+				edge["type"], edge["stale"] = "wiki_link", false
+				append(&edges, edge)
 			}
 		}
 	}
-	for _ in 0 ..< layout.MAX_TICKS {if !positions.active {break}; layout.step(&positions)}
+	// Published links take precedence over a lead for the same two pages.
+	if !add_page_springs(&positions, indices, leads) {
+		return failure("The map exceeds its relationship bound")
+	}
+	suggested := wiki_suggestions(state, loaded, leads)
+	remaining := layout.MAX_TICKS
+	if len(suggested) > 0 && positions.edge_count > 0 {
+		// Let published links and kept leads shape the map before suggestions pull.
+		// On synthetic maps, 64 ticks reduced crossings at a lower cost than 128.
+		HEAD_START_TICKS :: 64
+		for positions.active && positions.ticks < HEAD_START_TICKS {layout.step(&positions)}
+		remaining -= positions.ticks // Adding a spring resets the tick counter.
+	}
+	if !add_page_springs(&positions, indices, suggested) {
+		return failure("The map exceeds its relationship bound")
+	}
+	for _ in 0 ..< remaining {if !positions.active {break}; layout.step(&positions)}
 	for page, index in loaded.pages {node := obj(); node["id"], node["title"], node["x"], node["y"] = page.node.id, page.node.title, positions.positions[index].x, positions.positions[index].y; append(&nodes, node)}
 	result := obj(); result["leads"], result["nodes"], result["edges"] = leads, nodes, edges
-	result["suggestions"] = wiki_suggestions(state, loaded, leads)
+	result["suggestions"] = suggested
 	return success(result)
 }

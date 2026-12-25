@@ -50,11 +50,16 @@ to the saved page and its source passages. Save findings explicitly. Exact
 citations establish provenance but still need review for meaning and coverage.
 
 **Connections** suggests links from shared wording in independent passages.
-Kept leads remain tentative.
+Kept leads remain tentative. Editing or removing a lead requires its ID and the
+displayed note. Dot size counts distinct neighbours through published links
+and kept leads. Rings indicate suggestions.
 
 ## Browser and helper
 
-The service worker caches application assets only.
+The service worker caches application assets only. Use `/preview/` for
+the current build on the same origin. The offline copy at `/` updates once
+all tabs close. Rebraid uses `rebraid-browser-v1` and requires `rebraid` in
+the backup manifest. There is no automatic Sourcegrove migration.
 The static preview accepts only allowlisted files on loopback. Explicit
 `local` mode adds caption retrieval with origin, session and job checks.
 The helper runs yt-dlp without cookies, plugins or media downloads. Odin
@@ -66,7 +71,7 @@ validates the metadata and VTT before saving to the initiating library.
 | --- | --- |
 | Library | 128 MiB total, 10,000 files, 25 MiB per file |
 | Records | 1,000 sources, 500 pages, 1,000 reviews, 4,000 Wiki relationships |
-| Collections | 128 findings, 1,000 leads, 4 MiB per collection |
+| Collections | 128 findings, 1,000 leads, 8,000 UTF-8 bytes per lead note, 4 MiB per collection |
 | Intake | 512 KiB per text or caption file, 100 videos, 4 MiB metadata |
 | Captions | 4,000 cues, 10,000 inline marks, 100 attributions per source |
 | Commands and backup | 16 MiB per command or write plan, 140 MiB tar input |

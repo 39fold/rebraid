@@ -15,9 +15,9 @@ import "core:time"
 local_http_requires_same_origin_token_and_bounded_json :: proc(t: ^testing.T) {
 	arena: mem.Dynamic_Arena; mem.dynamic_arena_init(&arena); defer mem.dynamic_arena_destroy(&arena); context.allocator = mem.dynamic_arena_allocator(&arena)
 	host, origin, token := "127.0.0.1:8080", "http://127.0.0.1:8080", "synthetic-token"
-	raw := "POST /api/local/capture HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nOrigin: http://127.0.0.1:8080\r\nX-Sourcegrove-Token: synthetic-token\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n"
+	raw := "POST /api/local/capture HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nOrigin: http://127.0.0.1:8080\r\nX-Rebraid-Token: synthetic-token\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n"
 	testing.expect(t, parse_head(raw, host, origin, token).status == 200)
-	for replacement in ([][2]string{{"Host: 127.0.0.1:8080", "Host: attacker.test"}, {"Origin: http://127.0.0.1:8080", "Origin: https://attacker.test"}, {"X-Sourcegrove-Token: synthetic-token", "X-Sourcegrove-Token: wrong"}, {"Content-Length: 2", "Content-Length: 4097"}, {"Content-Length: 2", "Content-Length: 2\r\nContent-Length: 2"}, {"Content-Length: 2", "Content-Length: 2\r\nTransfer-Encoding: chunked"}, {"Content-Type: application/json", "Content-Type: text/plain"}, {"/api/local/capture", "/api/local/capture?url=anything"}}) {
+	for replacement in ([][2]string{{"Host: 127.0.0.1:8080", "Host: attacker.test"}, {"Origin: http://127.0.0.1:8080", "Origin: https://attacker.test"}, {"X-Rebraid-Token: synthetic-token", "X-Rebraid-Token: wrong"}, {"Content-Length: 2", "Content-Length: 4097"}, {"Content-Length: 2", "Content-Length: 2\r\nContent-Length: 2"}, {"Content-Length: 2", "Content-Length: 2\r\nTransfer-Encoding: chunked"}, {"Content-Type: application/json", "Content-Type: text/plain"}, {"/api/local/capture", "/api/local/capture?url=anything"}}) {
 		changed, _ := strings.replace_all(
 			raw,
 			replacement[0],

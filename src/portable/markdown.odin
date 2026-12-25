@@ -301,7 +301,7 @@ parse_page_detailed :: proc(markdown, id: string) -> (page: Page, ok: bool, erro
 // operation times continue to use the stricter canonical UTC validator below.
 page_timestamp :: proc(value: string) -> bool {return iso_timestamp(value) || go_rfc3339(value)}
 
-// Sourcegrove writes canonical UTC ISO timestamps. Broader implementation-
+// Rebraid writes canonical UTC ISO timestamps. Broader implementation-
 // dependent Date.parse spellings are refused by this bounded native reader.
 iso_timestamp :: proc(value: string) -> bool {
 	if len(value) != 20 && len(value) != 24 {return false}

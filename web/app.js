@@ -217,7 +217,7 @@ async function route(restored) {
     } else if (parts[0] === "connections") { const data = await rpc({ op: "connections" }); if (token !== generation) return; showConnections(data); }
     else if (parts[0] === "review" && parts[1]) { const review = await rpc({ op: "review", reviewId: parts[1] }); if (token !== generation) return; showReview(review); }
     else if (parts[0] === "reviews") { const reviews = await rpc({ op: "reviews" }); if (token !== generation) return; heading("Proposed changes", "Review", "A saved draft stays private until you publish the selected changes."); for (const review of reviews) { const a = el("a", review.titles.join(" · "), { href: `#review/${review.id}`, class: "card" }); main.append(a, el("p", `${review.titles.length} proposed change${review.titles.length === 1 ? "" : "s"}`, { class: "muted" })); } if (!reviews.length) main.append(el("p", "You're all caught up.")); }
-    else { heading("Your personal research library", "Make room for what matters.", "Collect sources that interest you. Read, follow a useful connection, and build knowledge you can return to."); main.append(button("Add a source", addSource, true)); main.append(el("h2", "Start with something you're curious about"), el("p", "Save text or Markdown from an article, book, meeting or personal interest. Sourcegrove keeps the original alongside the text you read."), el("p", "As your library grows, a few related passages will appear while you read. Keep the leads that interest you; reviewed Wiki pages remain separate.")); }
+    else { heading("Your personal research library", "Separate sources. Connected understanding.", "Collect what you read and watch. Follow connections between passages and trace each idea back to its source."); main.append(button("Add a source", addSource, true)); main.append(el("h2", "Start with something you're curious about"), el("p", "Save text or Markdown from an article, book, meeting or personal interest. Rebraid keeps the original alongside the text you read."), el("p", "As your library grows, a few related passages will appear while you read. Keep the leads that interest you; reviewed Wiki pages remain separate.")); }
     if (token === generation) {
       if (restored) renderCatalogue(restored); else await refresh();
       if (token === generation && !dialog.open && interactionGeneration === interactionAtStart && [focusAtStart, document.body, main].includes(document.activeElement)) {
@@ -316,28 +316,99 @@ function editPage(item) {
 }
 function leadCard(lead, kept, changed = () => {}) {
   const card = el("article", null, { class: "lead" }), label = el("p", "", { class: "lead-label" });
-  const describe = () => { label.textContent = kept ? `Kept lead · Tentative${lead.stale ? " · Page changed" : ""}` : "Possible connection"; }; describe(); card.append(label);
   const columns = el("div", null, { class: "split" });
   for (const end of [lead.a, lead.b]) { const column = el("div"); column.append(link(end.kind, end.id, end.title), el("blockquote", end.quote), evidenceLink(end, "Read original passage")); columns.append(column); }
-  card.append(columns);
-  if (lead.reason || lead.note) card.append(el("p", lead.reason ?? lead.note, { class: "muted" }));
-  card.append(button(kept ? "Remove lead" : "Keep lead", node => {
-    const focused = document.activeElement === node, interaction = interactionGeneration, wasKept = kept, libraryId = catalog.id;
-    action(node, () => rpc(operation(wasKept ? "remove-lead" : "keep-lead", { vaultId: libraryId, ...(wasKept ? { leadId: lead.id } : { a: lead.a, b: lead.b }) })), result => {
+  const explanation = el("p", null, { class: "muted lead-explanation" });
+  const actions = el("div", null, { class: "toolbar" });
+  const vaultId = catalog.id;
+  function describe() {
+    label.textContent = kept ? `Kept lead · Tentative${lead.stale ? " · Page changed" : ""}` : "Possible connection";
+    explanation.textContent = kept ? lead.note : lead.reason;
+    explanation.hidden = !explanation.textContent;
+    toggle.textContent = kept ? "Remove lead" : "Keep lead";
+    toggle.classList.toggle("primary", !kept);
+    annotate.textContent = !kept ? "Keep with note" : lead.note ? "Edit note" : "Add note";
+  }
+  function keep(result) {
+    lead = result; kept = true; describe();
+    changed("keep", lead, card);
+    say("Lead kept · Tentative");
+  }
+  const toggle = button("", async node => {
+    const focused = document.activeElement === node, interaction = interactionGeneration;
+    const command = kept
+      ? operation("remove-lead", { vaultId, leadId: lead.id, expectedNote: lead.note })
+      : operation("keep-lead", { vaultId, a: lead.a, b: lead.b });
+    annotate.disabled = true;
+    await action(node, () => rpc(command), result => {
       if (!card.isConnected) return;
       const restoreFocus = focused && interactionGeneration === interaction && [node, document.body].includes(document.activeElement);
-      if (wasKept) {
+      if (kept) {
         const target = card.nextElementSibling?.querySelector("button, a") ?? card.previousElementSibling?.querySelector("button, a") ?? main;
         card.remove(); changed("remove", lead, card); if (restoreFocus) target.focus(); say("Lead removed");
       } else {
-        lead = result; kept = true; describe(); node.textContent = "Remove lead"; node.classList.remove("primary");
-        changed("keep", lead, card); node.disabled = false; if (restoreFocus) node.focus({ preventScroll: true }); say("Lead kept · Tentative");
+        keep(result); node.disabled = false; if (restoreFocus) node.focus({ preventScroll: true });
       }
     });
-  }, !kept));
+    annotate.disabled = false;
+  });
+  const annotate = button("", origin => {
+    openDialog(origin.textContent, container => {
+      container.append(el("p", `${lead.a.title} · ${lead.b.title}`));
+      const input = field(container, "Lead note", "textarea", lead.note ?? "", { placeholder: "Why are these passages worth keeping together?" });
+      const save = button(kept ? "Save note" : "Keep lead and note", node => action(node, () => {
+        const note = input.value.trim() ? input.value : "";
+        return rpc(kept
+          ? operation("edit-lead-note", { vaultId, leadId: lead.id, expectedNote: lead.note, note })
+          : operation("keep-lead", { vaultId, a: lead.a, b: lead.b, note }));
+      }, result => {
+        dialogDirty = false; dialog.close();
+        if (!card.isConnected) return;
+        if (kept) {
+          lead.note = result.note;
+          describe(); changed("note", lead, card);
+          say(lead.note ? "Note saved" : "Note cleared");
+        } else keep(result);
+        origin.focus();
+      }), true);
+      const controls = el("div", null, { class: "toolbar" });
+      controls.append(save, button("Cancel", closeDialog));
+      container.append(controls);
+    });
+  });
+  actions.append(toggle, annotate);
+  card.append(label, columns, explanation, actions);
+  describe();
   return card;
 }
 const graphViews = new Map();
+// Keep labels clear of dots, earlier labels and the lines they describe.
+function placeMapLabels(items, links) {
+  const boxes = items.map(({ x, y, radius }) => [x - radius, y - radius, x + radius, y + radius]);
+  const widths = items.map(item => item.label.getComputedTextLength());
+  for (const [index, { x, y, radius, label }] of items.entries()) {
+    const half = widths[index] / 2 + 3, gap = radius + 4;
+    const offsets = [[0, gap + 9], [0, -gap - 9], [gap + half, 0], [-gap - half, 0]];
+    let best, cost = Infinity;
+    for (const [dx, dy] of offsets) {
+      const left = x + dx - half, right = x + dx + half, top = y + dy - 9, bottom = y + dy + 9;
+      let score = 0;
+      for (const [l, t, r, b] of boxes) if (l < right && r > left && t < bottom && b > top) score += 100;
+      for (const [a, b] of links) {
+        if (Math.max(a.y, b.y) < top || Math.min(a.y, b.y) > bottom ||
+            Math.max(a.x, b.x) < left || Math.min(a.x, b.x) > right) continue;
+        // Project the label rectangle onto the normal of the line.
+        const nx = a.y - b.y, ny = b.x - a.x;
+        if (Math.abs((x + dx - a.x) * nx + (y + dy - a.y) * ny) <= half * Math.abs(nx) + 9 * Math.abs(ny)) score++;
+      }
+      if (score < cost) { cost = score; best = [left, top, right, bottom]; }
+      if (!score) break;
+    }
+    boxes.push(best);
+    label.setAttribute("x", best[0] + half);
+    label.setAttribute("y", best[1] + 14);
+  }
+}
 function showConnections(data) {
   heading("Follow your curiosity", "Connections", "Compare promising passages across your Wiki. Possible connections and kept leads stay tentative until you publish a relationship.");
   const kept = el("section", null, { "aria-label": "Kept leads" }), possible = el("section", null, { "aria-label": "Possible Wiki connections" });
@@ -349,7 +420,7 @@ function showConnections(data) {
   const updateGroups = () => { empty.hidden = kept.querySelector("article") !== null; possible.hidden = possible.querySelector("article") === null; };
   const changed = (operation, lead, card) => {
     if (operation === "keep") { data.leads.push(lead); data.suggestions = (data.suggestions ?? []).filter(item => pairKey(item) !== pairKey(lead)); kept.append(card); }
-    else data.leads = data.leads.filter(item => item.id !== lead.id);
+    else if (operation === "remove") data.leads = data.leads.filter(item => item.id !== lead.id);
     updateGroups(); updateMap();
   };
   for (const lead of data.leads) kept.append(leadCard(lead, true, changed));
@@ -363,17 +434,24 @@ function showConnections(data) {
   const nodes = new Map(data.nodes.map(node => [node.id, node]));
   for (const item of data.nodes) {
     const a = document.createElementNS(ns, "a"); a.setAttribute("href", `#item/page/${item.id}`); a.setAttribute("aria-label", item.title);
-    const circle = document.createElementNS(ns, "circle"); circle.setAttribute("cx", item.x); circle.setAttribute("cy", item.y); circle.setAttribute("r", 7);
-    const title = document.createElementNS(ns, "title"); title.textContent = item.title; a.append(title, circle);
-    const label = document.createElementNS(ns, "text"); label.setAttribute("x", item.x + 12); label.setAttribute("y", item.y + 4); label.textContent = item.title.length > 28 ? item.title.slice(0, 27) + "…" : item.title;
+    const circle = document.createElementNS(ns, "circle"); circle.setAttribute("cx", item.x); circle.setAttribute("cy", item.y);
+    const ring = circle.cloneNode(); ring.setAttribute("class", "suggestion-ring");
+    const title = document.createElementNS(ns, "title"); a.append(title, circle, ring);
+    const label = document.createElementNS(ns, "text"); label.setAttribute("text-anchor", "middle"); label.textContent = item.title.length > 28 ? item.title.slice(0, 27) + "…" : item.title;
+    Object.assign(item, { circle, ring, label, tooltip: title, neighbours: new Set() });
     if (data.nodes.length > 60) label.classList.add("dense-label"); a.append(label); svg.append(a);
   }
   const controls = el("div", null, { class: "toolbar", "aria-label": "Map controls" });
   for (const [name, dx, dy] of [["Left", -1, 0], ["Right", 1, 0], ["Up", 0, -1], ["Down", 0, 1]]) controls.append(button(name, () => { view[0] += dx * view[2] / 4; view[1] += dy * view[3] / 4; update(); }));
   for (const [label, factor] of [["Zoom in", .8], ["Zoom out", 1.25]]) controls.append(button(label, () => { const width = view[2] * factor; if (width < 50 || width > 20000) return; view = [view[0] + view[2] * (1 - factor) / 2, view[1] + view[3] * (1 - factor) / 2, width, view[3] * factor]; update(); }));
-  const fit = () => { const xs = data.nodes.map(n => n.x), ys = data.nodes.map(n => n.y); const x = Math.min(...xs) - 40, y = Math.min(...ys) - 40, width = Math.max(240, Math.max(...xs) - x + 220), height = Math.max(120, Math.max(...ys) - y + 40); view = [x, y, width, height]; update(); };
-  controls.append(button("Fit map", fit)); if (!savedView) fit();
-  main.append(controls, svg, el("p", "Dotted lines show possible connections. Dashed lines show tentative leads or relationships needing a check. Every connection is listed below.", { class: "muted" }));
+  const fit = () => {
+    const box = svg.getBBox(), width = Math.max(280, box.width + 48), height = Math.max(180, box.height + 48);
+    view = [box.x + (box.width - width) / 2, box.y + (box.height - height) / 2, width, height]; update();
+  };
+  controls.append(button("Fit map", fit));
+  main.append(controls, svg,
+    el("p", "Larger dots connect to more pages through published links or kept leads. Rings and dotted lines mark suggestions. Dashed lines mark kept leads or links that need checking.", { class: "muted" }),
+    el("p", "Connected pages pull together. For leads and suggestions, more shared wording in the two passages pulls them closer. Distance also depends on other connections and says nothing about accuracy.", { class: "muted" }));
   const details = el("details"); details.open = true;
   const summary = el("summary"), list = el("ul"); details.append(summary, list); main.append(details);
   updateMap = () => {
@@ -385,17 +463,34 @@ function showConnections(data) {
       edges.push({ from: lead.a.id, to: lead.b.id, type, explanation: lead.reason ?? lead.note, stale: lead.stale });
     }
     for (const line of svg.querySelectorAll("line")) line.remove();
+    for (const item of data.nodes) { item.neighbours.clear(); item.suggested = false; }
     for (const edge of edges) {
       const a = nodes.get(edge.from), b = nodes.get(edge.to), line = document.createElementNS(ns, "line");
+      if (edge.type === "possible_connection") a.suggested = b.suggested = true;
+      else if (a !== b) { a.neighbours.add(b.id); b.neighbours.add(a.id); }
       for (const [attr, value] of Object.entries({ x1: a.x, y1: a.y, x2: b.x, y2: b.y })) line.setAttribute(attr, value);
       line.dataset.connection = edge.type;
       if (edge.type === "possible_connection") line.setAttribute("stroke-dasharray", "2 5"); else if (edge.type === "tentative_lead" || edge.stale) line.setAttribute("stroke-dasharray", "8 4");
       svg.insertBefore(line, svg.firstChild);
     }
+    for (const item of data.nodes) {
+      const count = item.neighbours.size;
+      const radius = Math.min(19, 5 + 4 * Math.sqrt(count));
+      item.circle.setAttribute("r", radius);
+      item.radius = radius + (item.suggested ? 4 : 0);
+      item.ring.setAttribute("r", item.suggested ? item.radius : 0);
+      item.count = `${count} connected page${count === 1 ? "" : "s"}`;
+      item.tooltip.textContent = `${item.title} · ${item.count}${item.suggested ? " · Has suggestions" : ""}`;
+    }
+    if (data.nodes.length <= 60) placeMapLabels(data.nodes, edges.map(edge => [nodes.get(edge.from), nodes.get(edge.to)]));
+    else for (const item of data.nodes) {
+      item.label.setAttribute("x", item.x);
+      item.label.setAttribute("y", item.y + item.radius + 18);
+    }
     const focused = document.activeElement, href = list.contains(focused) ? focused.getAttribute("href") : null;
     list.replaceChildren(); summary.textContent = `All ${data.nodes.length} pages and ${edges.length} connections`;
     for (const item of data.nodes) {
-      const row = el("li"); row.append(link("page", item.id, item.title));
+      const row = el("li"); row.append(link("page", item.id, item.title), ` · ${item.count}`);
       const outgoing = edges.filter(edge => edge.from === item.id);
       if (!outgoing.length) row.append(document.createTextNode(" · No outgoing connections"));
       for (const edge of outgoing) {
@@ -407,6 +502,7 @@ function showConnections(data) {
     if (href && !focused.isConnected && document.activeElement === document.body) [...list.querySelectorAll("a")].find(node => node.getAttribute("href") === href)?.focus();
   };
   updateMap();
+  if (!savedView) fit();
 }
 function reviewEvidence(change, draft, heading, links = true) {
   const original = change.page.citations ?? [];
@@ -559,7 +655,7 @@ function videoSource(container, canStart) {
   const section = el("details"); section.append(el("summary", "From a YouTube video or playlist")); container.append(section);
   const url = field(section, "YouTube URL", "url", "", { placeholder: "https://www.youtube.com/watch?v=…", maxlength: "2048" });
   const language = field(section, "Caption language", "text", "en", { maxlength: "63" });
-  const setup = el("details"); setup.append(el("summary", "Local video import (optional)"), el("p", "On a computer that permits local tools, install yt-dlp and its required local JavaScript runtime yourself. In the Sourcegrove project folder, run:"), el("pre", "odin run build.odin -file -- local"), el("p", "Stop the static preview first if it already uses port 8080. Open http://127.0.0.1:8080/ and keep the helper running; Ctrl+C stops it. Keep the same address and port as your existing library. Changing the address opens a different browser library; use backup/restore if needed.")); section.append(setup);
+  const setup = el("details"); setup.append(el("summary", "Local video import (optional)"), el("p", "On a computer that permits local tools, install yt-dlp and its required local JavaScript runtime yourself. In the Rebraid project folder, run:"), el("pre", "odin run build.odin -file -- local"), el("p", "Stop the static preview first if it already uses port 8080. Open http://127.0.0.1:8080/preview/ and keep the helper running; Ctrl+C stops it. Keep the same address and port as your existing library. Changing the address opens a different browser library; use backup/restore if needed.")); section.append(setup);
   const network = el("p", "Find transcripts uses the optional local helper to contact YouTube directly. No relay or model is used. You can always choose a caption file instead.", { class: "muted" }); section.append(network);
   const status = el("p", "", { id: `video-status-${++sequence}`, role: "status", "aria-live": "polite" }), preview = el("div"), controls = el("div", null, { class: "toolbar" });
   url.setAttribute("aria-describedby", status.id);
@@ -747,12 +843,12 @@ function showAnswer(answer) {
   for (const citation of answer.citations) { const card = el("div", null, { class: "card" }); card.append(link("page", citation.pageId, citation.pageTitle), el("blockquote", citation.quote)); for (const proof of citation.sourceCitations) card.append(evidenceLink(proof)); main.append(card); }
   const toolbar = el("div", null, { class: "toolbar" }); toolbar.append(button("Save finding", node => action(node, () => rpc(operation("save-finding", { taskId: answer.taskId })), result => { node.replaceWith(link("answer", result.id, "Open saved finding")); refresh().catch(fail); say("Finding saved in your library"); }), true), button("Create Wiki brief", () => openDialog("Create a Wiki brief", container => { const title = field(container, "Brief title", "text", answer.question.slice(0, 120), { maxlength: "120" }); container.append(button("Create proposal", node => action(node, () => rpc(operation("brief", { taskId: answer.taskId, title: title.value })), result => { dialogDirty = false; dialog.close(); location.hash = `#review/${result.id}`; refresh().catch(fail); }), true)); }))); main.append(toolbar); main.focus();
 }
-async function downloadBackup() { const { data } = await rpc({ op: "backup", vaultId: catalog.id }); const url = URL.createObjectURL(new Blob([data], { type: "application/x-tar" })), a = el("a", null, { href: url, download: `sourcegrove-${new Date().toISOString().slice(0, 10)}.tar` }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); say("Backup prepared. Keep the downloaded file somewhere safe."); }
+async function downloadBackup() { const { data } = await rpc({ op: "backup", vaultId: catalog.id }); const url = URL.createObjectURL(new Blob([data], { type: "application/x-tar" })), a = el("a", null, { href: url, download: `rebraid-${new Date().toISOString().slice(0, 10)}.tar` }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); say("Backup prepared. Keep the downloaded file somewhere safe."); }
 async function settings(resume) {
   if (!navigateSafe()) return;
   let profile; try { profile = await rpc({ op: "settings" }); } catch (error) { fail(error); return; }
   openDialog("Settings", container => {
-    container.append(el("h3", "Assistant"), el("p", "Use a locally installed Ollama model. Source text is sent only when you ask a question or prepare Wiki pages. No model is downloaded by Sourcegrove."));
+    container.append(el("h3", "Assistant"), el("p", "Use a locally installed Ollama model. Source text is sent only when you ask a question or prepare Wiki pages. No model is downloaded by Rebraid."));
     const base = field(container, "Local Ollama address", "url", profile?.endpoint ?? "http://127.0.0.1:11434"), model = field(container, "Installed model", "select");
     const choices = createModelChoices(profile), epoch = dialogEpoch;
     const modelStatus = el("p", choices.state.message, { id: `model-status-${++sequence}`, role: "status", "aria-live": "polite", class: "muted" });
@@ -782,7 +878,7 @@ async function settings(resume) {
     if (profile) model.append(el("option", profile.model, { value: profile.model }));
     model.value = choices.state.selected; model.disabled = !choices.available(); save.disabled = !choices.canSave();
     container.append(el("h3", "Your library"), el("p", "Your library is saved in this browser. You can download a backup anytime. Browser data may be cleared; keep regular backups."), button("Download backup", node => action(node, downloadBackup)));
-    const file = field(container, "Restore a Sourcegrove portable backup", "file", "", { accept: ".tar,.gz,.tgz,application/x-tar,application/gzip" });
+    const file = field(container, "Restore a Rebraid portable backup", "file", "", { accept: ".tar,.gz,.tgz,application/x-tar,application/gzip" });
     container.append(button("Inspect backup", node => action(node, async () => {
       const source = file.files[0], vaultId = catalog.id;
       if (!source || source.size > 140 * 2 ** 20) throw Error("Choose a backup of up to 140 MiB");
@@ -818,5 +914,15 @@ $("add").onclick = addSource; $("ask").onclick = askDialog; $("settings").onclic
 $("cancel-task").onclick = () => { if (!modelBusy || !modelTaskView) return; worker.postMessage({ command: { op: "cancel" } }); modelTaskView.cancelRequested = true; modelTaskView.message = "Cancelling…"; renderModelFeedback(); };
 $("setup-task").onclick = () => settings().catch(fail);
 $("dismiss-task").onclick = () => { if (!modelBusy && ["failed", "setup", "stopped"].includes(modelTaskView?.state)) clearModelFeedback(); };
-try { catalog = await rpc({ op: "boot" }); for (const id of ["add", "ask", "settings", "backup", "review"]) $(id).disabled = false; await route(); main.dataset.startup = "ready"; if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => say("Offline app caching is unavailable. Your saved library remains in browser storage.")); }
+try {
+  catalog = await rpc({ op: "boot" });
+  for (const id of ["add", "ask", "settings", "backup", "review"]) $(id).disabled = false;
+  await route();
+  main.dataset.startup = "ready";
+  if ("serviceWorker" in navigator) {
+    // Keep one offline copy at the root. The local preview always loads from the server.
+    const preview = location.protocol === "http:" && location.hostname === "127.0.0.1" && location.pathname.startsWith("/preview/");
+    navigator.serviceWorker.register(preview ? "/sw.js" : "./sw.js").catch(() => say("Offline app caching is unavailable. Your saved library remains in browser storage."));
+  }
+}
 catch (error) { main.dataset.startup = "failed"; main.setAttribute("aria-busy", "false"); if ($("startup")) $("startup").replaceChildren(document.createTextNode(error.message)); else main.append(el("p", error.message, { role: "alert" })); main.append(button("Try opening again", () => location.reload())); }

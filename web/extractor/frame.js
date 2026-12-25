@@ -18,7 +18,7 @@ async function init(options, key) {
   if (initialized) throw Error("The video importer is already configured");
   if (typeof WebAssembly.Suspending !== "function" || typeof WebAssembly.promising !== "function") throw Error("This browser lacks WebAssembly JSPI. Use an approved browser with JSPI, or import a caption file.");
   await import("./odin.js");
-  const response = await fetch("./sourcegrove.wasm"); if (!response.ok) throw Error("The video validation engine could not load");
+  const response = await fetch("./rebraid.wasm"); if (!response.ok) throw Error("The video validation engine could not load");
   engine = await createEngine(new Uint8Array(await response.arrayBuffer()));
   profile = engine.command({ op: "youtube-profile", runtimeUrl: location.href.split("#")[0], appOrigin: parentOrigin, relayUrl: options?.relayUrl, language: options?.language }).result;
   if (typeof key !== "string" || key.length > 4096 || /[\r\n\0]/.test(key)) throw Error("Use a valid relay key");
@@ -42,7 +42,7 @@ async function execute(method, inputUrl) {
   return reader[method](inputUrl);
 }
 window.addEventListener("message", async event => {
-  if (port || !nonce || event.source !== parent || event.origin !== parentOrigin || event.origin === location.origin || event.data?.type !== "sourcegrove-extractor-connect" || event.data.nonce !== nonce || event.ports.length !== 1) return;
+  if (port || !nonce || event.source !== parent || event.origin !== parentOrigin || event.origin === location.origin || event.data?.type !== "rebraid-extractor-connect" || event.data.nonce !== nonce || event.ports.length !== 1) return;
   port = event.ports[0];
   port.onmessage = async ({ data }) => {
     if (!Number.isSafeInteger(data?.id) || !["init", "discover", "capture"].includes(data.method)) return;
@@ -54,4 +54,4 @@ window.addEventListener("message", async event => {
   };
 });
 window.addEventListener("pagehide", stop);
-if (nonce && parentOrigin && parent !== window) parent.postMessage({ type: "sourcegrove-extractor-ready", nonce }, parentOrigin);
+if (nonce && parentOrigin && parent !== window) parent.postMessage({ type: "rebraid-extractor-ready", nonce }, parentOrigin);

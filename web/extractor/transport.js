@@ -33,8 +33,8 @@ export async function openVideoImporter(profile, key, { signal, document: doc = 
       const cleanup = () => { clearTimeout(timer); host.removeEventListener("message", ready); signal?.removeEventListener("abort", stopped); };
       const stopped = () => { cleanup(); reject(new DOMException("Video import stopped", "AbortError")); };
       const ready = event => {
-        if (event.source !== frame.contentWindow || event.origin !== target.origin || event.data?.type !== "sourcegrove-extractor-ready" || event.data.nonce !== nonce) return;
-        cleanup(); frame.contentWindow.postMessage({ type: "sourcegrove-extractor-connect", nonce }, target.origin, [channel.port2]); resolve();
+        if (event.source !== frame.contentWindow || event.origin !== target.origin || event.data?.type !== "rebraid-extractor-ready" || event.data.nonce !== nonce) return;
+        cleanup(); frame.contentWindow.postMessage({ type: "rebraid-extractor-connect", nonce }, target.origin, [channel.port2]); resolve();
       };
       host.addEventListener("message", ready); signal?.addEventListener("abort", stopped, { once: true });
       frame.src = target.href; doc.body.append(frame);

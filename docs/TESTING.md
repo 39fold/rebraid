@@ -56,7 +56,7 @@ at and beyond the boundary, including existing records.
   and library replacement during model work. Preserve drafts and prevent stale
   writes. Round-trip format-2 backups with Unicode, citations and timed captions.
 - **Connections.** Check isolated pages, dense maps, both endpoints, non-drag
-  controls and stable selection and viewport.
+  controls and stable selection and viewport. Check note conflicts and backup.
 - **[YouTube](../README.md#youtube-urls).** Check missing tracks, playlist limits, stop, retry and helper cleanup.
   Use `check-video URL [language]` only for an authorised public URL.
   The [capture trial](../tests/browser/capture.html) covers the loaded transcript only.

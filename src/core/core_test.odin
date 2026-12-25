@@ -29,6 +29,8 @@ prepared_files_survive_command_arena_reset_without_publishing_early :: proc(t: ^
 	mem.dynamic_arena_reset(&arena)
 	loaded, load_error := view(&state)
 	testing.expect(t, load_error == "" && loaded.title == "Synthetic" && state.revision == 1)
+	manifest, manifest_error := file_object(&state, "vault.json")
+	testing.expect(t, manifest_error == "" && text(manifest["application"]) == "rebraid")
 	archive, archive_error := export_archive(&state)
 	testing.expect(t, archive_error == "" && len(archive) > 1024)
 	preview: State
@@ -44,6 +46,21 @@ prepared_files_survive_command_arena_reset_without_publishing_early :: proc(t: ^
 }
 
 @(test)
+format_2_libraries_must_identify_rebraid :: proc(t: ^testing.T) {
+	state: State
+	init(&state); defer destroy(&state)
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
+	manifest := `{"formatVersion":2,"application":"other","vaultId":"22222222-2222-4222-8222-222222222222"}`
+	testing.expect(t, load_file(&state, "vault.json", manifest))
+	testing.expect(t, load_file(&state, "schema.md", POLICY))
+	_, error := view(&state)
+	testing.expect(t, error != "")
+}
+
+@(test)
 projected_invalid_history_or_cross_library_write_cannot_mutate_live_files :: proc(t: ^testing.T) {
 	state: State
 	init(&state)
@@ -53,7 +70,7 @@ projected_invalid_history_or_cross_library_write_cannot_mutate_live_files :: pro
 	defer mem.dynamic_arena_destroy(&arena)
 	context.allocator = mem.dynamic_arena_allocator(&arena)
 	testing.expect(t, !load_file(&state, "../vault.json", "secret"))
-	manifest := `{"formatVersion":2,"application":"sourcegrove","vaultId":"22222222-2222-4222-8222-222222222222","createdAt":"2026-12-04T12:00:00.000Z"}`
+	manifest := `{"formatVersion":2,"application":"rebraid","vaultId":"22222222-2222-4222-8222-222222222222","createdAt":"2026-12-04T12:00:00.000Z"}`
 	testing.expect(t, load_file(&state, "vault.json", manifest))
 	testing.expect(t, load_file(&state, "schema.md", POLICY))
 	command, _ := object(

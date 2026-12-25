@@ -58,7 +58,7 @@ async function openLibrary() {
   await import("./odin.js");
   store ??= await openStore();
   if (!wasm) {
-    const response = await fetch("./sourcegrove.wasm", { cache: "no-cache" });
+    const response = await fetch("./rebraid.wasm", { cache: "no-cache" });
     if (!response.ok) throw Error("The application engine could not be downloaded. Reload the page to try again.");
     wasm = new Uint8Array(await response.arrayBuffer());
   }

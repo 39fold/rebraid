@@ -1,5 +1,5 @@
 /** IndexedDB is the durable host, with revision CAS and one atomic file-tree commit. */
-const DB_NAME = "sourcegrove-browser-v1";
+export const DB_NAME = "rebraid-browser-v1";
 const MAX_RECEIPTS = 256;
 export class StorageConflict extends Error {}
 export class UnknownSave extends Error {
@@ -15,7 +15,7 @@ function opened(factory, name) {
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(Error("Browser storage could not be opened. Keep this page open and download any available backup."));
-    request.onblocked = () => reject(Error("Close another Sourcegrove tab to finish opening this library."));
+    request.onblocked = () => reject(Error("Close another Rebraid tab to finish opening this library."));
   });
 }
 function requested(request) {
