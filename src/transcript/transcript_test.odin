@@ -38,6 +38,32 @@ vtt_preserves_overlapping_repeated_cues_voice_and_inline_precision :: proc(t: ^t
 }
 
 @(test)
+vtt_space_only_rows_stay_in_their_timed_cue :: proc(t: ^testing.T) {
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
+	raw := "WEBVTT\nKind: captions\nLanguage: en\n\n" +
+	       "00:00:01.000 --> 00:00:03.000 align:start position:0%\n \nHi<00:00:01.500><c> there</c>\n\n" +
+	       "00:00:03.000 --> 00:00:03.010\nHi there\n \n\n" +
+	       "00:00:03.010 --> 00:00:04.000\nHi there\n \nAgain\n"
+	parsed, error := parse(raw, "vtt")
+	testing.expect(t, error == "" && len(parsed.cues) == 3, error)
+	if len(parsed.cues) != 3 {return}
+	testing.expect(t, parsed.text == "Hi there\n\nHi there\n\nHi there\n \nAgain")
+	first := parsed.cues[0]
+	testing.expect(t, first.payload == " \nHi<00:00:01.500><c> there</c>")
+	testing.expect(t, len(first.marks) == 1 && first.marks[0].offset == 2 && first.marks[0].time_ms == 1500)
+	testing.expect(t, parsed.cues[1].start_ms == 3000 && parsed.cues[1].end_ms == 3010)
+
+	legacy := "WEBVTT\n\n00:01.000 --> 00:02.000\nOne\n \ntwo\n00:02.000 --> 00:03.000\nTwo"
+	parsed, error = parse(legacy, "vtt")
+	testing.expect(t, error == "" && len(parsed.cues) == 2 && parsed.text == "One\n\nTwo")
+	_, error = parse("WEBVTT\n\n00:01.000 --> 00:02.000\nOne\n \n00:bad --> 00:03.000\nTwo", "vtt")
+	testing.expect(t, error != "")
+}
+
+@(test)
 srt_keeps_millisecond_labels_multiline_text_and_empty_cues :: proc(t: ^testing.T) {
 	arena: mem.Dynamic_Arena; mem.dynamic_arena_init(&arena); defer mem.dynamic_arena_destroy(&arena)
 	context.allocator = mem.dynamic_arena_allocator(&arena)

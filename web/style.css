@@ -10,6 +10,8 @@
   @media (prefers-color-scheme: dark) {
     .brand use:first-child { fill: var(--accent); }
   }
+  .video-urls { min-height: 0; }
+  .video-preview { overflow-wrap: anywhere; }
   svg.graph { height: clamp(22rem, 72vh, 48rem); }
   .graph circle.suggestion-ring { fill: none; stroke: var(--accent); stroke-width: 1.5; }
   svg.graph text { font-size: 14px; paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }

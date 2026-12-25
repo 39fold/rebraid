@@ -4,6 +4,8 @@ import model "../model"
 import captions "../transcript"
 import youtube "../youtube"
 import "core:encoding/json"
+import "core:fmt"
+import "core:strings"
 
 youtube_result :: proc(value: any) -> json.Object {
 	encoded, error := json.marshal(value)
@@ -16,6 +18,40 @@ youtube_result :: proc(value: any) -> json.Object {
 Youtube_Request :: struct {
 	kind, id, url: string,
 	options:       youtube.Options,
+}
+
+// Validate the whole paste before the browser contacts the local helper.
+youtube_inputs :: proc(raw: string) -> json.Object {
+	if len(raw) > 256 << 10 {return failure("The URL list is too long. Paste up to 100 video URLs.")}
+	parts := strings.fields_proc(raw, proc(c: rune) -> bool {
+		return c == ',' || c == ';' || c == '\n' || c == '\r'
+	})
+	inputs := make(json.Array)
+	seen := make(map[string]bool)
+	count := 0
+	playlist := false
+	for part in parts {
+		url := strings.trim_space(part)
+		if url == "" {continue}
+		count += 1
+		if count > youtube.MAX_VIDEOS {return failure("Enter up to 100 video URLs at a time.")}
+		input, error := youtube.normalise_input(url)
+		if error != .None {
+			return failure(fmt.aprintf("URL %d: %s", count, youtube.error_message(error)))
+		}
+		if playlist || (input.kind == .Playlist && count > 1) {
+			return failure("Enter one playlist on its own or a list of video URLs.")
+		}
+		playlist = input.kind == .Playlist
+		if seen[input.id] {continue}
+		seen[input.id] = true
+		item := obj()
+		item["kind"] = "playlist" if playlist else "video"
+		item["url"] = input.url
+		append(&inputs, item)
+	}
+	if len(inputs) == 0 {return failure(youtube.error_message(.Invalid_URL))}
+	return success(inputs)
 }
 
 youtube_query :: proc(command: json.Object) -> json.Object {

@@ -92,6 +92,12 @@ consolidation_reply :: proc(
 			response["unsupported"] = true
 		case "empty":
 			response["groups"] = make(json.Array)
+		case "too-many-ids":
+			entry["claimIds"] = test_array(f64(0), f64(1), f64(0), f64(1), f64(0))
+		case "quoted-id":
+			entry["claimIds"] = test_array("1")
+		case "empty-ids":
+			entry["claimIds"] = make(json.Array)
 		case "fractional":
 			entry["claimIds"] = test_array(f64(0.5))
 		case "missing":
@@ -109,7 +115,7 @@ consolidation_corrects_invalid_fields_once_and_refuses_repeated_invalidity :: pr
 	arena: mem.Dynamic_Arena; mem.dynamic_arena_init(&arena); defer mem.dynamic_arena_destroy(&arena)
 	context.allocator = mem.dynamic_arena_allocator(&arena)
 	claims := consolidation_claims(2)
-	for mode in ([]string{"title", "type", "ids", "fields", "empty", "fractional", "missing", "tags"}) {
+	for mode in ([]string{"title", "type", "ids", "too-many-ids", "quoted-id", "empty-ids", "fields", "empty", "fractional", "missing", "tags"}) {
 		for repeated in ([]bool{false, true}) {
 			fixture := Consolidation_Fixture {
 				t      = t,

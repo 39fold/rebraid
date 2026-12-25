@@ -84,10 +84,15 @@ After building, stop the static preview and run:
 odin run build.odin -file -- local
 ```
 
-At the same <http://127.0.0.1:8080/preview/> address, choose **Add source → From a YouTube
-video or playlist**. Enter URL/language, **Find transcripts**, inspect and import.
-A watch URL imports one video even with a playlist parameter; playlist URLs accept
-up to 100 videos. Stop retains completed imports; retries are explicit.
+At the same <http://127.0.0.1:8080/preview/> address, choose **Add source → From
+YouTube videos or a playlist**. Paste up to 100 video URLs separated by commas,
+semicolons or new lines, or enter one playlist on its own. A watch link with a
+playlist parameter still selects just that video. Repeated links to the same
+video count once in the preview.
+
+Choose the caption language and select **Find transcripts**. Review the list,
+uncheck videos you want to skip and import the rest. Playlists are limited to
+100 videos. Stop retains completed imports. Retries are explicit.
 
 Retrieval contacts YouTube directly without a relay. The helper cannot read your
 library or models. Keep its terminal running; Ctrl+C stops it. Restricted

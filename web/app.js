@@ -134,7 +134,19 @@ function link(kind, id, title) { return el("a", title, { href: `#item/${kind}/${
 function evidenceLink(citation, title = "Read source passage") {
   const a = el("a", title, { href: `#evidence/${citation.sourceHash}/${citation.start}/${citation.end}` }); return a;
 }
+// Keep the clock out of the live region. Only phase changes need announcing.
+function renderTaskActivity() {
+  const task = modelTaskView, activity = $("task-activity");
+  activity.hidden = !task?.phase || task.state !== "running" || task.cancelRequested || task.libraryId !== catalog?.id;
+  if (activity.hidden) return;
+  const seconds = Math.floor((performance.now() - task.lastActivity) / 1000);
+  let text = task.phase === "receiving" ? `Last data received ${seconds}s ago.` : `Waiting ${seconds}s.`;
+  if (seconds >= 30 && task.phase === "waiting") text += " Ollama may be loading the model or handling another request.";
+  activity.textContent = text;
+}
+
 function renderModelFeedback() {
+  renderTaskActivity();
   const task = $("task"), focused = document.activeElement;
   const ownedFocus = focused !== document.body && (task.contains(focused) || focused === modelSourceView?.button);
   if (!modelTaskView || modelTaskView.libraryId !== catalog?.id && !modelBusy) {
@@ -652,14 +664,16 @@ function confirmation(title, description, expected, perform) {
   return openDialog(title, container => { container.append(el("p", description)); const input = field(container, `Type ${expected}`, "text", "", { autocomplete: "off", spellcheck: "false" }); container.append(button("Confirm", node => action(node, async () => { if (input.value !== expected) throw Error(`Type ${expected} exactly`); await perform(input.value); }, () => { dialogDirty = false; dialog.close(); }), true)); });
 }
 function videoSource(container, canStart) {
-  const section = el("details"); section.append(el("summary", "From a YouTube video or playlist")); container.append(section);
-  const url = field(section, "YouTube URL", "url", "", { placeholder: "https://www.youtube.com/watch?v=…", maxlength: "2048" });
+  const section = el("details"); section.append(el("summary", "From YouTube videos or a playlist")); container.append(section);
+  const urls = field(section, "YouTube URLs", "textarea", "", { rows: "3", class: "video-urls", spellcheck: "false", autocapitalize: "off", placeholder: "https://www.youtube.com/watch?v=…" });
+  const hint = el("small", "Separate up to 100 video URLs with commas, semicolons or new lines. Paste a playlist on its own.", { id: `video-hint-${++sequence}` });
+  section.append(hint);
   const language = field(section, "Caption language", "text", "en", { maxlength: "63" });
   const setup = el("details"); setup.append(el("summary", "Local video import (optional)"), el("p", "On a computer that permits local tools, install yt-dlp and its required local JavaScript runtime yourself. In the Rebraid project folder, run:"), el("pre", "odin run build.odin -file -- local"), el("p", "Stop the static preview first if it already uses port 8080. Open http://127.0.0.1:8080/preview/ and keep the helper running; Ctrl+C stops it. Keep the same address and port as your existing library. Changing the address opens a different browser library; use backup/restore if needed.")); section.append(setup);
   const network = el("p", "Find transcripts uses the optional local helper to contact YouTube directly. No relay or model is used. You can always choose a caption file instead.", { class: "muted" }); section.append(network);
-  const status = el("p", "", { id: `video-status-${++sequence}`, role: "status", "aria-live": "polite" }), preview = el("div"), controls = el("div", null, { class: "toolbar" });
-  url.setAttribute("aria-describedby", status.id);
-  const epoch = dialogEpoch, vaultId = catalog.id; let profile = { language: "en" }, importer, controller, videos = [], inspectedUrl = "", busy = false, languageEdited = false;
+  const status = el("p", "", { id: `video-status-${++sequence}`, role: "status", "aria-live": "polite" }), preview = el("div", null, { class: "video-preview" }), controls = el("div", null, { class: "toolbar" });
+  urls.setAttribute("aria-describedby", `${hint.id} ${status.id}`);
+  const epoch = dialogEpoch, vaultId = catalog.id; let profile = { language: "en" }, importer, controller, videos = [], busy = false, languageEdited = false;
   const ownsDialog = () => dialog.open && dialogEpoch === epoch;
   const live = () => ownsDialog() && catalog.id === vaultId;
   const dispose = () => { controller?.abort(); importer?.close(); importer = null; };
@@ -690,8 +704,8 @@ function videoSource(container, canStart) {
     else if (batch && !importButton.disabled) target = importButton;
     target.focus();
   }
-  function invalidate() { if (busy) return; dispose(); videos = []; inspectedUrl = ""; preview.replaceChildren(); status.textContent = ""; progress.hidden = true; find.textContent = "Find transcripts"; render(); }
-  url.addEventListener("input", invalidate);
+  function invalidate() { if (busy) return; dispose(); videos = []; preview.replaceChildren(); status.textContent = ""; progress.hidden = true; find.textContent = "Find transcripts"; render(); }
+  urls.addEventListener("input", invalidate);
   language.addEventListener("input", () => { languageEdited = true; invalidate(); });
   function render() {
     importButton.hidden = !videos.length; retry.hidden = !videos.some(video => video.chosen && video.status === "Failed");
@@ -708,37 +722,68 @@ function videoSource(container, canStart) {
   const find = button("Find transcripts", async () => {
     if (busy || !live()) return;
     if (!canStart()) { $("dialog-error").textContent = "Wait for the selected file to finish loading"; return; }
-    languageEdited = true; dispose(); controller = new AbortController(); freeze(true); cancel.disabled = false;
+    languageEdited = true; invalidate(); controller = new AbortController(); freeze(true);
     try {
-      profile = await rpc({ op: "configure-video", profile: { language: language.value.trim() } });
-      const input = await rpc({ op: "youtube-input", inputUrl: url.value, language: profile.language });
-      const runtime = await connect(); status.textContent = input.kind === "playlist" ? "Finding videos…" : "Checking video captions…";
-      const result = await runtime.discover(input.url); if (!live() || controller.signal.aborted) return;
-      // Revalidate the child result in Odin, including complete playlist size/identity.
-      const checked = await rpc({ op: input.kind === "playlist" ? "youtube-playlist" : "youtube-video", inputUrl: input.url, language: profile.language, metadata: result.metadata });
-      const validated = input.kind === "playlist" ? checked : { title: checked.title, videos: [{ id: checked.id, url: checked.url, title: checked.title }] };
+      const inputs = await rpc({ op: "youtube-inputs", inputUrls: urls.value });
       if (!live() || controller.signal.aborted) return;
-      preview.replaceChildren(); inspectedUrl = input.url; videos = validated.videos.map(video => ({ ...video, chosen: true, status: "Not started" }));
-      preview.append(el("h3", validated.title), el("p", `Videos to check · ${videos.length} · captions: ${profile.language}. Unavailable captions will be reported per video.`));
+      profile = await rpc({ op: "configure-video", profile: { language: language.value.trim() } });
+      if (!live() || controller.signal.aborted) return;
+      const runtime = await connect();
+      const found = [], unavailable = [];
+      let title = "YouTube videos";
+      // The local helper owns one retrieval at a time. Verify each reply before moving on.
+      for (const [index, input] of inputs.entries()) {
+        if (!live() || controller.signal.aborted) return;
+        const playlist = input.kind === "playlist";
+        status.textContent = playlist ? "Finding videos…" : `Checking captions for video ${index + 1} of ${inputs.length}…`;
+        try {
+          const result = await runtime.discover(input.url);
+          if (!live() || controller.signal.aborted) return;
+          const checked = await rpc({ op: playlist ? "youtube-playlist" : "youtube-video", inputUrl: input.url, language: profile.language, metadata: result.metadata });
+          if (inputs.length === 1) title = checked.title;
+          if (playlist) found.push(...checked.videos);
+          else found.push({ id: checked.id, url: checked.url, title: checked.title });
+        } catch (error) {
+          if (inputs.length === 1 || error.code !== "VIDEO_FAILED") throw error;
+          unavailable.push(`${input.url} — ${error.message}`);
+        }
+      }
+      if (!live() || controller.signal.aborted) return;
+      videos = found.map(video => ({ ...video, chosen: true, status: "Not started" }));
+      preview.append(el("h3", title), el("p", `Videos to check · ${videos.length} · captions: ${profile.language}. Unavailable captions will be reported per video.`));
       const list = el("ul"); preview.append(list);
       for (const video of videos) {
         const row = el("li"), label = el("label"), check = el("input", null, { type: "checkbox" }); check.checked = true;
         const outcome = el("p", "Not started", { class: "muted" }); label.append(check, document.createTextNode(video.title)); row.append(label, outcome); list.append(row);
         video.check = check; video.outcome = outcome; check.onchange = () => { video.chosen = check.checked; render(); };
       }
-      status.textContent = "Check the list, then import the captions you want.";
-    } catch (error) { if (live()) { status.textContent = controller.signal.aborted ? "Stopped importing; local retrieval stop requested." : error.message; find.textContent = "Try again"; if (!controller.signal.aborted && !importer && error.code === "IMPORTER_STOPPED") setup.open = true; } dispose(); }
-    finally { finish(); }
+      for (const message of unavailable) list.append(el("li", message));
+      status.textContent = unavailable.length
+        ? `${videos.length} ready to import, ${unavailable.length} unavailable. Check the list for details.`
+        : "Check the list, then import the captions you want.";
+    } catch (error) {
+      if (live()) {
+        status.textContent = error.message;
+        if (!controller.signal.aborted && !importer && error.code === "IMPORTER_STOPPED") setup.open = true;
+      }
+    } finally {
+      if (!videos.length) {
+        if (live() && controller.signal.aborted) status.textContent = "Stopped importing. Local retrieval stop requested.";
+        find.textContent = "Try again";
+        dispose();
+      }
+      finish();
+    }
   }, true);
   find.setAttribute("aria-describedby", status.id);
   async function runBatch(failedOnly) {
-    if (busy || !live() || !inspectedUrl || uncertain) return;
+    if (busy || !live() || !videos.length || uncertain) return;
     if (requests.readOnly) { $("dialog-error").textContent = "Reload and check saved work before importing more captions."; return; }
     if (!canStart()) { $("dialog-error").textContent = "Wait for the selected file to finish loading"; return; }
     controller = new AbortController(); cancel.disabled = false; freeze(true);
     const batch = videos.filter(video => video.chosen && !video.saved && (!failedOnly || video.status === "Failed"));
     try {
-      const { importVideos, captionInput } = await import("./video.js");
+      const { importVideos, importSummary, captionInput } = await import("./video.js");
       const result = await importVideos(batch, {
         signal: controller.signal,
         cached: video => rpc({ op: "youtube-cache", vaultId, inputUrl: video.url, language: profile.language }),
@@ -750,7 +795,12 @@ function videoSource(container, canStart) {
         },
         update: video => { if (live()) { video.outcome.textContent = video.error ? `${video.status}: ${video.error}` : video.status; status.textContent = `${batch.filter(item => item.saved).length} of ${batch.length} saved · ${video.status}`; } },
       });
-      if (live()) { status.textContent = requests.readOnly ? "Import paused. Copy your input, then reload and check saved captions." : `${controller.signal.aborted ? "Stopped importing" : "Finished"}: ${result.saved} saved or already in library, ${result.failed} failed, ${result.remaining} not started.`; await refresh(); }
+      if (live()) {
+        status.textContent = requests.readOnly
+          ? "Import paused. Copy your input, then reload and check saved captions."
+          : importSummary(batch, result, controller.signal.aborted);
+        await refresh();
+      }
     } catch (error) { if (live()) $("dialog-error").textContent = error.message; }
     finally { dispose(); finish(true); }
   }
@@ -809,10 +859,15 @@ async function runModel(command, done) {
   const origin = generation, originLibrary = catalog?.id; modelBusy = true;
   const task = modelTaskView = { libraryId: originLibrary, sourceHash: command.sourceHash, state: "running", message: command.op === "ask" ? "Reading the relevant Wiki evidence…" : "Preparing proposed Wiki pages…" };
   renderModelFeedback();
-  try { const result = await rpc({ ...command, vaultId: originLibrary }, ({ stage, request }) => {
-      if (modelTaskView !== task) return;
+  const clock = command.op === "compile" ? setInterval(renderTaskActivity, 1000) : null;
+  try { const result = await rpc({ ...command, vaultId: originLibrary }, ({ stage, request, phase }) => {
+      if (modelTaskView !== task || task.cancelRequested) return;
+      task.lastActivity = performance.now();
+      if (phase === "receiving" && task.phase === phase && task.step === request) return;
+      task.phase = phase; task.step = request;
+      const activity = { checking: " Checking the selected model.", waiting: " Waiting for Ollama.", receiving: " Receiving a reply." };
       const labels = { extract: "Reading the source…", consolidate: "Organizing the evidence…", integrate: "Connecting to your Wiki…", rewrite: "Preparing a review…", ask: "Checking your question against the Wiki…" };
-      task.message = (labels[stage] ?? "Working with your evidence…") + (Number.isSafeInteger(request) && request > 0 ? ` Step ${request}.` : ""); renderModelFeedback();
+      task.message = (labels[stage] ?? "Working with your evidence…") + (Number.isSafeInteger(request) && request > 0 ? ` Step ${request}.` : "") + (activity[phase] ?? ""); renderModelFeedback();
     });
     await refresh(); if (catalog?.id !== originLibrary) { clearModelFeedback(); say("This result belongs to the previous library"); return; }
     if (origin === generation && !reviewDirty && !dialog.open) { done(result); clearModelFeedback(); } else {
@@ -827,10 +882,11 @@ async function runModel(command, done) {
   catch (error) {
     const stopped = task.cancelRequested && error.message === "Cancelled; no new proposal was saved";
     task.state = stopped ? "stopped" : error.code === "SETUP" ? "setup" : "failed";
+    const progress = error.code === "TIMEOUT" && !task.cancelRequested ? task.message : "";
     task.message = stopped ? "Assistant task stopped." : command.op === "ask" ? "Your question needs attention." : "Wiki preparation needs attention.";
-    task.error = stopped ? "" : error.message; renderModelFeedback();
+    task.error = stopped ? "" : [progress, error.message].filter(Boolean).join(" "); renderModelFeedback();
   }
-  finally { modelBusy = false; renderModelFeedback(); }
+  finally { clearInterval(clock); modelBusy = false; renderModelFeedback(); }
 }
 const answerViews = new Map();
 function openAnswer(answer) {

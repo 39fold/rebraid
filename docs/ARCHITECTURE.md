@@ -41,9 +41,11 @@ and incomplete replies. A timeout or cancellation ends the task without retry.
 After a write starts, the storage transaction determines the outcome.
 
 **Prepare Wiki pages** extracts claims, groups them by subject and proposes
-page changes for review. Each quote must identify one exact passage.
-Extraction and grouping each allow one correction per chunk or batch. Invalid
-corrections leave no partial proposal.
+page changes for review. If a quote is missing or ambiguous, or extraction
+is empty, one retry offers numbered passages from the complete chunk. Odin
+binds the chosen passage to its original text. Grouping uses only claim IDs
+from the current batch, up to four per group. One failed correction ends
+preparation without a partial proposal.
 
 **Ask** cites reviewed claims by temporary ID. Odin resolves each reference
 to the saved page and its source passages. Save findings explicitly. Exact
@@ -77,7 +79,12 @@ validates the metadata and VTT before saving to the initiating library.
 | Commands and backup | 16 MiB per command or write plan, 140 MiB tar input |
 | Ask | 30 paragraphs and references, 2,000 UTF-16 units per paragraph, 10,000 per answer |
 | Compilation | 32 chunks, 256 claims, 128 calls, 10 minutes across the task |
-| Ollama | 15 s per check, 2 min per reply, 10 min per task |
+| Ollama | 15 s per Settings check, 30 s per task check, 2 min per Ask reply, 5 min per Wiki reply |
+
+Ask shares the ten-minute task limit. Wiki progress reports model
+checks, waiting and incoming data. The worker validates the entire
+[stream](https://docs.ollama.com/api/streaming) before passing any text to
+Odin. The 1 MiB response limit covers all records combined.
 
 ## Future work
 
