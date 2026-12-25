@@ -224,7 +224,7 @@ echo 'PASS: startup failure has fresh diagnostics and preserves earlier evidence
 
 export CHROME_BIN="$fixture/bin/chrome" CHROMEWEBDRIVER="$fixture/bin"
 export PATH="$fixture/bin:$PATH"
-export SOURCEGROVE_BROWSER_TIMEOUT_SECONDS=240
+export REBRAID_BROWSER_TIMEOUT_SECONDS=240
 for signal in INT TERM; do
 for phase in compiler server driver session poll screenshot; do
   export CI_FIXTURE_PHASE="$phase"
@@ -268,10 +268,10 @@ done
 for phase in success transport malformed protocol invalid-result empty whitespace multiple non-object empty-session empty-screenshot failed-check inconsistent-pass deadline-slow deadline-request deadline-late; do
   export CI_FIXTURE_PHASE="$phase"
   export CI_FIXTURE_CASE="$fixture/$phase"
-  export SOURCEGROVE_BROWSER_TIMEOUT_SECONDS=240
+  export REBRAID_BROWSER_TIMEOUT_SECONDS=240
   case "$phase" in
-    deadline-slow|deadline-request) export SOURCEGROVE_BROWSER_TIMEOUT_SECONDS=3;;
-    deadline-late) export SOURCEGROVE_BROWSER_TIMEOUT_SECONDS=1;;
+    deadline-slow|deadline-request) export REBRAID_BROWSER_TIMEOUT_SECONDS=3;;
+    deadline-late) export REBRAID_BROWSER_TIMEOUT_SECONDS=1;;
   esac
   mkdir -p "$CI_FIXTURE_CASE"
   bash tools/ci/browser.sh >"$diagnostics/$phase.log" 2>&1 &
@@ -328,7 +328,7 @@ for phase in success transport malformed protocol invalid-result empty whitespac
     [[ -s "$CI_FIXTURE_CASE/poll-timeouts" ]] || fail "$phase: no polling request was exercised"
     while read -r maximum; do
       if ! [[ "$maximum" =~ ^[1-9][0-9]*$ ]] ||
-        ((maximum > SOURCEGROVE_BROWSER_TIMEOUT_SECONDS)); then
+        ((maximum > REBRAID_BROWSER_TIMEOUT_SECONDS)); then
         fail "$phase: request timeout $maximum exceeded the remaining budget"
       fi
     done <"$CI_FIXTURE_CASE/poll-timeouts"
@@ -343,10 +343,10 @@ done
 
 for value in 0 241 invalid; do
   code=0
-  SOURCEGROVE_BROWSER_TIMEOUT_SECONDS="$value" bash tools/ci/browser.sh >"$diagnostics/invalid-timeout-$value.log" 2>&1 || code=$?
+  REBRAID_BROWSER_TIMEOUT_SECONDS="$value" bash tools/ci/browser.sh >"$diagnostics/invalid-timeout-$value.log" 2>&1 || code=$?
   [[ "$code" == 1 ]] || fail "Timeout $value: expected refusal; observed exit $code"
   read_report "$diagnostics/invalid-timeout-$value.log"
   jq -e '.result == "failed" and .exitCode == 1' "$current_report/run.json" >/dev/null
-  grep -q 'must be an integer from 1 to 240' "$diagnostics/invalid-timeout-$value.log"
+  grep -q 'REBRAID_BROWSER_TIMEOUT_SECONDS must be an integer from 1 to 240' "$diagnostics/invalid-timeout-$value.log"
   echo "PASS: invalid timeout $value refuses before launching tools"
 done
