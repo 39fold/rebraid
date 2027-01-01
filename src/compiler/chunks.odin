@@ -4,6 +4,8 @@ import model "../model"
 import "core:encoding/json"
 import "core:strings"
 
+BATCH_LIMIT :: "The complete source would exceed the request budget of 128 model requests. Choose a larger context or a shorter source. No proposal was saved."
+
 chunk_input :: proc(chunk: Chunk) -> json.Object {
 	result := make(json.Object)
 	result["source"] = chunk.text
@@ -13,32 +15,39 @@ chunk_input :: proc(chunk: Chunk) -> json.Object {
 
 // Keep every byte in order so a retry sees the same chunk. Prefer a word
 // boundary after 160 UTF-16 units, but bound even a long unbroken token.
-passage_input :: proc(piece: Chunk) -> (json.Object, []Chunk) {
+split_passages :: proc(piece: Chunk) -> []Chunk {
 	passages := make([dynamic]Chunk)
 	start, units := 0, i64(0)
 	position := piece.start
 	space := false
 	for r, offset in piece.text {
 		if units >= 240 || (units >= 160 && space && !model.js_whitespace(r)) {
-			append(&passages, Chunk{position, position + units, piece.text[start:offset]})
+			append(&passages, Chunk{start = position, end = position + units, text = piece.text[start:offset]})
 			position += units
 			start, units = offset, 0
 		}
 		units += 2 if r > 0xffff else 1
 		space = model.js_whitespace(r)
 	}
-	append(&passages, Chunk{position, position + units, piece.text[start:]})
+	append(&passages, Chunk{start = position, end = position + units, text = piece.text[start:]})
+	return passages[:]
+}
 
+passage_pair :: proc(id: int, passage: Chunk) -> json.Array {
+	pair := make(json.Array, 2)
+	pair[0], pair[1] = f64(id), passage.text
+	return pair
+}
+
+passage_input :: proc(piece: Chunk) -> (json.Object, []Chunk) {
+	passages := piece.passages
+	if len(passages) == 0 {passages = split_passages(piece)}
 	pairs := make(json.Array, len(passages))
-	for passage, index in passages {
-		pair := make(json.Array, 2)
-		pair[0], pair[1] = f64(index + 1), passage.text
-		pairs[index] = pair
-	}
+	for passage, index in passages {pairs[index] = passage_pair(index + 1, passage)}
 	result := make(json.Object)
 	result["passages"] = pairs
 	result["chunkStart"] = f64(piece.start)
-	return result, passages[:]
+	return result, passages
 }
 
 // Offset entries inside a supplementary scalar are -1. Every actual slice uses
@@ -46,9 +55,7 @@ passage_input :: proc(piece: Chunk) -> (json.Object, []Chunk) {
 source_offsets :: proc(source: string) -> ([]int, string) {
 	units, valid := model.utf16_length(source)
 	if !valid || units == 0 {return nil, "Source must contain valid nonempty Unicode text"}
-	if units >
-	   MAX_CHUNKS *
-		   MAX_CHUNK_UNITS {return nil, "Source requires more than 32 chunks; split the source or choose a focused source"}
+	if units > 500_000 {return nil, "Compilation supports up to 500000 source text units"}
 	result := make([]int, int(units) + 1)
 	unit := 0
 	for r, offset in source {
@@ -59,16 +66,61 @@ source_offsets :: proc(source: string) -> ([]int, string) {
 	return result, ""
 }
 
+// Disjoint spans travel as numbered passages. They never become one invented
+// quotation. Size the encoded pairs once per batch, including IDs and commas.
+rolling_batches :: proc(state: ^State, system: string, offsets: []int) -> ([]Chunk, string) {
+	passages := make([dynamic]Chunk)
+	start := i64(0)
+	units := i64(len(offsets) - 1)
+	for i in 0 ..= len(state.options.rolling_gaps) {
+		gap := Rolling_Gap{units, units}
+		if i < len(state.options.rolling_gaps) {gap = state.options.rolling_gaps[i]}
+		if gap.start <= start || gap.end < gap.start || gap.end > units ||
+		   offsets[gap.start] < 0 || offsets[gap.end] < 0 {
+			return nil, "Invalid rolling caption boundaries"
+		}
+		span := Chunk{start = start, end = gap.start, text = state.input.source_text[offsets[start]:offsets[gap.start]]}
+		append(&passages, ..split_passages(span))
+		start = gap.end
+	}
+	batches := make([dynamic]Chunk)
+	for first := 0; first < len(passages); {
+		if len(batches) >= model.MAX_EXTRACTION_BATCHES - state.calls {return nil, BATCH_LIMIT}
+		piece := Chunk{start = passages[first].start}
+		envelope := make(json.Object)
+		envelope["chunkStart"], envelope["passages"] = f64(piece.start), make(json.Array, 0)
+		encoded, error := encode(envelope)
+		if error != "" {return nil, error}
+		remaining := state.options.input_budget - len(system) - len(encoded)
+		end, used := first, i64(0)
+		for end < len(passages) {
+			part := passages[end]
+			pair, pair_error := encode(passage_pair(end - first + 1, part))
+			if pair_error != "" {return nil, pair_error}
+			remaining -= len(pair) + (1 if end > first else 0)
+			used += part.end - part.start
+			if remaining < 0 || used > MAX_CHUNK_UNITS {break}
+			end += 1
+		}
+		if end == first {return nil, "Increase Context size to fit a complete caption passage"}
+		piece.passages = passages[first:end]
+		piece.end = passages[end - 1].end
+		append(&batches, piece)
+		first = end
+	}
+	return batches[:], ""
+}
+
 split_chunks :: proc(state: ^State, system: string) -> ([]Chunk, string) {
 	offsets, offset_error := source_offsets(state.input.source_text)
 	if offset_error != "" {return nil, offset_error}
+	if len(state.options.rolling_gaps) > 0 {return rolling_batches(state, system, offsets)}
 	result := make([dynamic]Chunk)
 	start := 0
 	units := len(offsets) - 1
 	for start < units {
-		if len(result) >=
-		   MAX_CHUNKS {return nil, "Source requires more than 32 chunks with this context allowance; nothing was omitted"}
-		low, high := start, min(units, start + MAX_CHUNK_UNITS)
+		if len(result) >= model.MAX_EXTRACTION_BATCHES - state.calls {return nil, BATCH_LIMIT}
+		low, high := start, min(units, start + MAX_CHUNK_UNITS, start + state.options.input_budget)
 		for low < high {
 			middle := (low + high + 1) / 2
 			boundary := middle

@@ -7,6 +7,9 @@ import "core:unicode/utf8"
 MAX_NODES :: 500
 MAX_EDGES :: 4_000
 MAX_SOURCES :: 1_000
+MAX_COMPILATION_CALLS :: 128
+// A finished proposal needs at least one grouping, integration and rewrite.
+MAX_EXTRACTION_BATCHES :: MAX_COMPILATION_CALLS - 3
 
 Optional_Offset :: union {
 	i64,

@@ -286,7 +286,9 @@ review_parse :: proc(raw, id: string) -> (review: Review, error: string) {
 			"extracted",
 			1,
 			256,
-		); _, chunks_ok := integer(c, "chunks", 1, 32); _, selected_ok := integer(c, "selected", 1, extracted)
+		)
+		_, chunks_ok := integer(c, "chunks", 1, model.MAX_EXTRACTION_BATCHES)
+		_, selected_ok := integer(c, "selected", 1, extracted)
 		if !value_digest(c["policyHash"]) ||
 		   !extracted_ok ||
 		   !chunks_ok ||

@@ -224,7 +224,8 @@ test("equal-version restored drafts must match the exact review inspected", asyn
 
 test("Wasm grouping corrects unchanged batches and preserves evidence on refusal, publication and backup", async () => {
   const wasm = await wasmReady();
-  for (const refuse of [true, false]) {
+  for (const scenario of ["refuse", "normal", "long"]) {
+    const refuse = scenario === "refuse", long = scenario === "long";
     const engine = await createEngine(wasm), vaultId = crypto.randomUUID(); let revision = 0;
     const query = (op, args = {}) => engine.command({ op, ...args }).result;
     const commit = output => { assert.ok(output.writes); engine.command({ op: "commit", id: output.id, revision: ++revision }); return output.result; };
@@ -234,7 +235,7 @@ test("Wasm grouping corrects unchanged batches and preserves evidence on refusal
     const original = quotes.map(quote => quote + "\n" + "Context retains the practical qualifications. ".repeat(6)).join("\n\n");
     const source = mutate("intake", { title: "Synthetic grouping", fileName: "grouping.txt", original: toBase64(new TextEncoder().encode(original)) });
     const before = engine.files(), request = { op: "compile", id: crypto.randomUUID(), now: "2026-12-10T12:00:00Z", vaultId, sourceHash: source.id, expectedRevision: revision, inputBudget: 4438, responses: [] };
-    let previousInput, corrections = 0, reviewId, stopped = false;
+    let previousInput, corrections = 0, reviewId, stopped = false, topics = false, compactRewrite = false;
     for (let turn = 0; turn <= 128; turn++) {
       let output;
       try { output = engine.command(request); }
@@ -246,8 +247,9 @@ test("Wasm grouping corrects unchanged batches and preserves evidence on refusal
       assert.ok(new TextEncoder().encode(system + input).length <= request.inputBudget);
       if (role === "extract") {
         const found = quotes.filter(quote => context.source.includes(quote)); assert.ok(found.length <= 8);
-        reply = { claims: found.map(quote => ({ claim: quote, quote })) };
+        reply = { claims: found.map(quote => ({ claim: long ? quote + " A qualified result 😀.".repeat(50) : quote, quote })) };
       } else if (role === "consolidate") {
+        if (system.includes("Compare topic labels only")) topics = true;
         assert.ok(Number.isInteger(context.maxGroups) && context.maxGroups >= 1 && context.maxGroups <= 8);
         const correcting = system.includes("previous grouping was rejected");
         if (correcting) { corrections++; assert.equal(input, previousInput, "Grouping correction must use the complete same batch"); }
@@ -263,10 +265,15 @@ test("Wasm grouping corrects unchanged batches and preserves evidence on refusal
         }
         reply = { groups };
       } else if (role === "integrate") reply = { decisions: context.groups.map((_, group) => ({ group, action: "new", pageId: null })) };
-      else { assert.equal(role, "rewrite"); reply = { paragraphs: context.evidence.map(item => ({ text: item.claim, evidenceIds: [item.id], operation: "append" })), links: [] }; }
+      else {
+        assert.equal(role, "rewrite");
+        if (context.evidence.some(item => !item.claim)) compactRewrite = true;
+        reply = { paragraphs: context.evidence.map(item => ({ text: long ? item.quote : item.claim, evidenceIds: [item.id], operation: "append" })), links: [] };
+      }
       request.responses.push({ ...output.request, reply: JSON.stringify(reply) });
     }
     assert.ok(corrections > 0);
+    if (long) assert.ok(topics && compactRewrite, "Long findings must use bounded comparisons and exact quotes");
     if (refuse) { assert.ok(stopped); assert.deepEqual(engine.files(), before); assert.equal(query("status").pending, 0); continue; }
     assert.ok(reviewId); const review = query("review", { reviewId });
     assert.equal(review.compilation.extracted, 12); assert.equal(review.compilation.selected, 12);
@@ -873,10 +880,65 @@ test("pasted YouTube URLs are validated together and only selected videos are im
     await waitFor(() => status.textContent.includes("1 failed") && !labelledField("YouTube URLs").disabled);
     assert.deepEqual(captured, [ids[2]]);
     assert.ok(status.textContent.includes("Retrieving captions — Synthetic capture failure"));
+    assert.ok(![...app().querySelectorAll("dialog button")].some(node => node.textContent === "Done" && !node.hidden));
     fill("YouTube URLs", links[0]);
     assert.equal(section.querySelectorAll("input[type=checkbox]").length, 0);
     win.confirm = () => true;
     app().getElementById("close-dialog").click();
+  } finally { win.fetch = fetcher; win.confirm = confirm; }
+});
+
+test("confirmed YouTube imports close cleanly while a separate source draft stays protected", async () => {
+  const win = frame.contentWindow, fetcher = win.fetch, confirm = win.confirm;
+  const id = "TestVid0001", track = { ext: "vtt", url: "https://captions.example/en" };
+  const metadata = JSON.stringify({ id, title: "Saved video captions", requested_subtitles: { en: track }, subtitles: { en: [track] } });
+  const original = toBase64(new TextEncoder().encode("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nSynthetic video evidence.\n"));
+  const reply = result => new Response(JSON.stringify({ ok: true, result }));
+  const prompts = [], dialog = app().querySelector("dialog"), opener = app().getElementById("add");
+  let captures = 0;
+  win.confirm = message => { prompts.push(message); return false; };
+  win.fetch = async url => {
+    switch (new URL(url).pathname) {
+      case "/api/local/session": return reply({ token: "a".repeat(64), formatVersion: 1 });
+      case "/api/local/discover": return reply({ metadata });
+      case "/api/local/capture": captures++; return reply({ metadata, fileName: id + ".en.vtt", original });
+      default: throw Error("Unexpected helper request");
+    }
+  };
+  const importCaptions = async draft => {
+    opener.focus(); opener.click();
+    if (draft) fill("Source text", draft);
+    dialog.querySelector("details").open = true;
+    fill("YouTube URLs", "https://youtu.be/" + id); fill("Caption language", "en");
+    click("Find transcripts");
+    const enabled = title => [...dialog.querySelectorAll("button")].find(node => node.textContent === title && !node.disabled && !node.hidden);
+    await waitFor(() => enabled("Import captions from 1 video"));
+    click("Import captions from 1 video");
+    await waitFor(() => enabled("Done"));
+    const done = enabled("Done");
+    assertFocus(done, "Completed import");
+    assert.ok(app().getElementById(done.getAttribute("aria-describedby")).textContent.includes("in your library"));
+    assert.equal(win.dispatchEvent(new win.Event("beforeunload", { cancelable: true })), !draft);
+  };
+  try {
+    await importCaptions();
+    click("Done");
+    assert.ok(!dialog.open); assertFocus(opener, "Finished adding captions");
+    assert.ok(app().getElementById("library-list").textContent.includes("Saved video captions"));
+    await importCaptions();
+    app().getElementById("close-dialog").click();
+    assert.ok(!dialog.open);
+    await importCaptions();
+    dialog.dispatchEvent(new win.Event("cancel", { cancelable: true }));
+    assert.ok(!dialog.open); assert.equal(prompts.length, 0);
+    await importCaptions("Keep these notes");
+    click("Done");
+    assert.equal(captures, 1);
+    assert.ok(dialog.open && prompts.length === 1 && prompts[0].includes("Saved captions will stay in your library"));
+    assert.equal(labelledField("Source text").value, "Keep these notes");
+    win.confirm = () => true;
+    click("Done");
+    assert.ok(!dialog.open);
   } finally { win.fetch = fetcher; win.confirm = confirm; }
 });
 

@@ -498,9 +498,34 @@ chunks_cover_every_raw_unit_without_splitting_supplementary_scalars :: proc(t: ^
 	}
 	_, small_error := split_chunks(&small, "synthetic")
 	testing.expect(t, small_error != "")
-	too_large := strings.repeat("x", MAX_CHUNKS * MAX_CHUNK_UNITS + 1)
+	too_large := strings.repeat("x", 500_001)
 	_, bound_error := source_offsets(too_large)
 	testing.expect(t, bound_error != "")
+}
+
+@(test)
+extraction_batches_follow_context_and_the_shared_request_budget :: proc(t: ^testing.T) {
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
+	source := strings.repeat("Text 😀 with detail.\n\n", 4_000)
+	state := State{input = {source_text = source}, options = {input_budget = 2200}, started = time.tick_now()}
+	pieces, error := split_chunks(&state, "policy")
+	testing.expect(t, error == "" && len(pieces) > 32, error)
+	joined := make([dynamic]string)
+	for piece in pieces {
+		retry, _ := passage_input(piece)
+		testing.expect(t, fits(&state, "policy", retry))
+		append(&joined, piece.text)
+	}
+	testing.expect(t, strings.join(joined[:], "") == source)
+	state.options.input_budget = 9000
+	larger, larger_error := split_chunks(&state, "policy")
+	testing.expect(t, larger_error == "" && len(larger) < len(pieces))
+	state.options.input_budget = 500
+	_, error = split_chunks(&state, "policy")
+	testing.expect(t, strings.contains(error, "request budget") && state.calls == 0)
 }
 
 @(test)
@@ -705,6 +730,94 @@ unsupported_existing_metadata_and_overlong_final_body_are_refused :: proc(t: ^te
 		body_error != "",
 		"An append may not create a page outside portable publication bounds",
 	)
+}
+
+@(test)
+large_notes_split_complete_quotes_and_refuse_cross_batch_ids :: proc(t: ^testing.T) {
+	arena: mem.Dynamic_Arena; mem.dynamic_arena_init(&arena); defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
+	claims := consolidation_claims(4)
+	for &claim, i in claims {
+		claim.quote = strings.concatenate({claim.claim, strings.repeat("😀 \"result\" ", 100)})
+		claim.start = i64(i * 2000)
+		width, _ := model.utf16_length(claim.quote)
+		claim.end = claim.start + width
+	}
+	group := Group{"Related findings", "concept", []string{"scoped"}, []int{3, 1, 2, 0}}
+	system, _ := instructions(test_input(), REWRITE)
+	Fixture :: struct {
+		t: ^testing.T,
+		claims: []Claim,
+		order: []int,
+		calls: int,
+		wrong: bool,
+	}
+	reply :: proc(role, prompt, raw: string, cancel: ^i32, data: rawptr) -> (string, string) {
+		f := (^Fixture)(data)
+		testing.expect(f.t, role == "rewrite" && len(prompt) + len(raw) <= 4438)
+		input, _ := model.parse_json(raw)
+		items := input.(json.Object)["evidence"].(json.Array)
+		testing.expect(f.t, len(items) == 1)
+		item := items[0].(json.Object)
+		id := f.order[f.calls]
+		f.calls += 1
+		testing.expect(f.t, item["quote"].(string) == f.claims[id].quote && item["id"].(f64) == f64(id))
+		paragraph, answer := make(json.Object), make(json.Object)
+		paragraph["text"] = f.claims[id].claim
+		paragraph["evidenceIds"] = test_array(f64(0 if f.wrong else id))
+		answer["paragraphs"] = test_array(paragraph)
+		answer["links"] = make(json.Array)
+		return encode(answer)
+	}
+	for wrong in ([]bool{true, false}) {
+		fixture := Fixture{t, claims, group.ids, 0, wrong}
+		state := State{options = {input_budget = 4438, user_data = &fixture}, generate = reply, started = time.tick_now()}
+		response, error := generate_rewrite(&state, system, group, claims, HASH, "new", nil)
+		if wrong {
+			testing.expect(t, response == nil && strings.contains(error, "outside its supplied batch") && fixture.calls == 1)
+			continue
+		}
+		testing.expect(t, error == "" && fixture.calls == 4, error)
+		if error != "" {continue}
+		check := Test_State{t = t}
+		page, page_error := rewrite_page(response, group, claims, HASH, "new", nil, test_validator, &check)
+		testing.expect(t, page_error == "", page_error)
+		if page_error != "" {continue}
+		citations := page["citations"].(json.Array)
+		testing.expect(t, len(citations) == 4 && page["tags"].(json.Array)[0].(string) == "scoped")
+		for value, index in citations {
+			citation, claim := value.(json.Object), claims[group.ids[index]]
+			testing.expect(t, citation["quote"].(string) == claim.quote && citation["sourceHash"].(string) == HASH &&
+				citation["start"].(f64) == f64(claim.start) && citation["end"].(f64) == f64(claim.end))
+		}
+	}
+}
+
+@(test)
+integration_preserves_all_choices_when_page_excerpts_exceed_capacity :: proc(t: ^testing.T) {
+	arena: mem.Dynamic_Arena; mem.dynamic_arena_init(&arena); defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
+	input := test_input(existing = true)
+	system, _ := instructions(input, INTEGRATE)
+	state := State{options = {input_budget = 4438}}
+	pages := make([]Existing_Page, 6)
+	for &page, i in pages {
+		page = input.existing_pages[0]
+		page.id = strings.concatenate({PAGE_ID[:35], string([]byte{u8('0' + i)})})
+		page.page["body"] = strings.repeat("😀 qualified evidence ", 120)
+	}
+	groups := make([]Group, 8)
+	for &group, i in groups {group = {"Topic", "concept", []string{strings.repeat("x", 64)}, []int{i}}}
+	testing.expect(t, !fits(&state, system, integration_input(groups, pages)))
+	request := integration_request(&state, system, groups, pages)
+	testing.expect(t, fits(&state, system, request) && len(request["groups"].(json.Array)) == 8)
+	values := request["existingPages"].(json.Array)
+	testing.expect(t, len(values) == len(pages))
+	for value, i in values {
+		entry := value.(json.Object)
+		testing.expect(t, entry["id"].(string) == pages[i].id && entry["excerpted"].(bool) &&
+			strings.has_prefix(pages[i].page["body"].(string), entry["excerpt"].(string)))
+	}
 }
 
 @(test)

@@ -13,6 +13,7 @@ import "core:unicode/utf8"
 MAX_BYTES :: 512 << 10
 MAX_CUES :: 4000
 MAX_MARKS :: 10_000
+MAX_ROLL_MS :: 10
 
 Mark :: struct {
 	time_ms, offset: i64,
@@ -113,7 +114,7 @@ seek_url :: proc(value: string, time_ms: i64) -> string {
 	return fmt.aprintf("https://www.youtube.com/watch?v=%s&t=%d", id, time_ms / 1000)
 }
 
-payload_text :: proc(cue: ^Cue, format: string) -> string {
+payload_text :: proc(cue: ^Cue, format: string, payload_line: ^int) -> string {
 	output := strings.builder_make()
 	marks := make([dynamic]Mark)
 	speakers := make([dynamic]string)
@@ -141,12 +142,17 @@ payload_text :: proc(cue: ^Cue, format: string) -> string {
 		recognised := false
 		if len(tag) > 0 && tag[0] >= '0' && tag[0] <= '9' && format == "vtt" {
 			time_ms, ok := clock(tag, "vtt")
-			if !ok ||
-			   time_ms < cue.start_ms ||
-			   time_ms > cue.end_ms ||
-			   len(marks) > 0 &&
-				   time_ms <
-					   marks[len(marks) - 1].time_ms {return "Invalid inline caption timestamp"}
+			previous := cue.start_ms
+			if len(marks) > 0 {previous = marks[len(marks) - 1].time_ms}
+			if previous > cue.end_ms {return "Only the last word can extend into a rolling caption"}
+			if !ok || time_ms < previous || time_ms > cue.end_ms {
+				payload_line^ += strings.count(cue.payload[:len(cue.payload) - len(input)], "\n")
+				if !ok {return "Invalid inline caption timestamp"}
+				if time_ms < cue.start_ms {return "Inline timestamp precedes the caption start"}
+				if time_ms < previous {return "Inline timestamps go backwards"}
+				if time_ms - cue.end_ms > MAX_ROLL_MS {return "Inline timestamp exceeds the caption end"}
+				// A small overrun is provisional until the following cue confirms it.
+			}
 			append(&marks, Mark{time_ms, i64(strings.builder_len(output)), tag}); recognised = true
 		} else {
 			name := strings.trim_prefix(tag, "/")
@@ -192,6 +198,38 @@ payload_text :: proc(cue: ^Cue, format: string) -> string {
 	    ) {marks[mark_index].offset = clamp(canonical_units - prefix, 0, length); mark_index += 1}
 	cue.marks, cue.speakers = marks[:], speakers[:]
 	return ""
+}
+
+// Rolling VTT can briefly repeat the last row without word timings. The final word
+// may be timed at the end of that repeat. Keep both clocks exactly as supplied.
+confirms_roll :: proc(previous, next: Cue) -> bool {
+	mark := previous.marks[len(previous.marks) - 1]
+	if next.start_ms != previous.end_ms || next.end_ms != mark.time_ms || len(next.marks) != 0 {
+		return false
+	}
+	last_row := previous.text[strings.last_index(previous.text, "\n") + 1:]
+	if last_row == "" || last_row != next.text {return false}
+	length, _ := model.utf16_length(last_row)
+	position := previous.start + mark.offset
+	return previous.end - length <= position && position < previous.end
+}
+
+// A rolling display holds the last row briefly, then carries it above a new
+// row. Only the contiguous, untimed copies are redundant. A fresh word mark,
+// speaker attribution or a separate utterance must survive even for equal text.
+rolling_prefix :: proc(previous, hold, next: Cue) -> i64 {
+	if previous.end_ms != hold.start_ms || hold.end_ms != next.start_ms ||
+	   hold.end_ms - hold.start_ms > MAX_ROLL_MS || hold.text == "" ||
+	   len(hold.marks) != 0 || len(previous.speakers) != 0 ||
+	   len(hold.speakers) != 0 || len(next.speakers) != 0 {
+		return 0
+	}
+	last := previous.text[strings.last_index(previous.text, "\n") + 1:]
+	first_end := strings.index_byte(next.text, '\n')
+	if last != hold.text || first_end < 0 || next.text[:first_end] != last {return 0}
+	prefix := hold.end - hold.start + 1
+	if len(next.marks) > 0 && next.marks[0].offset < prefix {return 0}
+	return prefix
 }
 
 vtt_metadata :: proc(line: string) -> bool {
@@ -245,6 +283,7 @@ parse :: proc(original, format: string) -> (result: Transcript, error: string) {
 	text := strings.builder_make()
 	units: i64
 	mark_count := 0
+	pending_roll_line := 0
 	for line < len(lines) {
 		for line < len(lines) && strings.trim_space(lines[line]) == "" {line += 1}
 		if line >= len(lines) {break}
@@ -285,9 +324,17 @@ parse :: proc(original, format: string) -> (result: Transcript, error: string) {
 			cue.payload,
 			"-->",
 		) {return {}, fmt.aprintf("Caption line %d: separate cues with a blank line", first + at + 2)}
-		if payload_error := payload_text(&cue, format);
-		   payload_error !=
-		   "" {return {}, fmt.aprintf("Caption line %d: %s", first + at + 2, payload_error)}
+		payload_line := first + at + 2
+		if payload_error := payload_text(&cue, format, &payload_line); payload_error != "" {
+			return {}, fmt.aprintf("Caption line %d: %s", payload_line, payload_error)
+		}
+		if pending_roll_line != 0 && !confirms_roll(cues[len(cues) - 1], cue) {
+			return {}, fmt.aprintf("Caption line %d: late word timestamp lacks a matching repeat", pending_roll_line)
+		}
+		pending_roll_line = 0
+		if len(cue.marks) > 0 && cue.marks[len(cue.marks) - 1].time_ms > cue.end_ms {
+			pending_roll_line = payload_line
+		}
 		if len(cues) >=
 		   MAX_CUES {return {}, "The transcript exceeds the 4000-cue bound; no cues were omitted"}
 		mark_count += len(cue.marks)
@@ -303,6 +350,9 @@ parse :: proc(original, format: string) -> (result: Transcript, error: string) {
 		if units >
 		   500_000 {return {}, "The transcript exceeds 500000 text units; nothing was omitted"}
 		append(&cues, cue)
+	}
+	if pending_roll_line != 0 {
+		return {}, fmt.aprintf("Caption line %d: inline timestamp exceeds the final caption end", pending_roll_line)
 	}
 	if len(cues) == 0 ||
 	   units == 0 {return {}, "No readable caption cues were found; nothing was saved"}

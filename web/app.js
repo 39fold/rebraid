@@ -7,7 +7,7 @@ const welcome = $("welcome");
 let worker, workerFailed = false, uncertain = null, recoveryNumber = 0;
 try { worker = new Worker("./worker.js", { type: "module" }); } catch { workerFailed = true; }
 let sequence = 0, generation = 0, libraryGeneration = 0, selected = null, catalog, page = 0, dialogDirty = false, reviewDirty = false, timer, dialogOrigin, dialogEpoch = 0, dialogBusy = false, questionDraft = "", modelBusy = false;
-let interactionGeneration = 0, dialogCleanup, viewCleanup;
+let interactionGeneration = 0, dialogCleanup, sourceDraftMessage, viewCleanup;
 let modelTaskView = null, modelSourceView = null;
 for (const event of ["pointerdown", "keydown", "wheel", "touchmove"]) document.addEventListener(event, () => { interactionGeneration++; }, { capture: true, passive: true });
 const operation = (op, args = {}) => ({ op, id: crypto.randomUUID(), now: new Date().toISOString(), vaultId: catalog?.id, ...args });
@@ -95,10 +95,16 @@ function field(container, title, type = "text", value = "", attrs = {}) {
   if (input.tagName === "INPUT") input.type = type;
   input.value = value; container.append(el("label", title, { for: id }), input); return input;
 }
+function unsavedDialogMessage() {
+  if (!dialog.open) return "";
+  if (sourceDraftMessage) return sourceDraftMessage();
+  return dialogDirty ? "Discard the unsaved text in this dialog?" : "";
+}
 function openDialog(title, build) {
   if (dialogBusy) { say("Finish the current save before opening another dialog."); return false; }
-  if (dialog.open && dialogDirty && !confirm("Discard the unsaved text in this dialog?")) return false;
-  dialogCleanup?.(); dialogCleanup = null;
+  const message = unsavedDialogMessage();
+  if (message && !confirm(message)) return false;
+  dialogCleanup?.(); dialogCleanup = null; sourceDraftMessage = null;
   dialogEpoch++; dialogDirty = false; dialogOrigin = document.activeElement; $("dialog-title").textContent = title; body.replaceChildren(); $("dialog-error").textContent = "";
   build(body); if (!dialog.open) dialog.showModal();
   if (uncertain) showUncertain();
@@ -107,7 +113,8 @@ function openDialog(title, build) {
 function closeDialog() {
   if (!dialog.open) return;
   if (dialogBusy) { say("Checking the save outcome…"); return; }
-  if (dialogDirty && !confirm("Discard the unsaved text in this dialog?")) return;
+  const message = unsavedDialogMessage();
+  if (message && !confirm(message)) return;
   const origin = dialogOrigin; dialogDirty = false; dialog.close();
   if (!dialog.open) (canReturnFocus(origin) ? origin : main).focus({ preventScroll: true });
 }
@@ -115,7 +122,7 @@ $("close-dialog").onclick = closeDialog;
 dialog.addEventListener("cancel", event => { event.preventDefault(); closeDialog(); });
 dialog.addEventListener("close", () => {
   if (dialog.open) return;
-  dialogCleanup?.(); dialogCleanup = null; dialogEpoch++; dialogBusy = false;
+  dialogCleanup?.(); dialogCleanup = null; sourceDraftMessage = null; dialogEpoch++; dialogBusy = false;
   if (uncertain) showUncertain();
   // A delayed close event must not replace a newer task/editor focus target.
   const focused = document.activeElement;
@@ -210,7 +217,7 @@ function rememberView() {
 }
 document.addEventListener("click", event => { if (event.target.closest("a[href^='#']")) rememberView(); }, { capture: true });
 window.addEventListener("hashchange", () => { if (!navigateSafe()) { history.replaceState(null, "", lastHash); return; } reviewDirty = false; lastHash = location.hash; route().catch(fail); });
-window.addEventListener("beforeunload", event => { if (reviewDirty || dialogDirty) { event.preventDefault(); event.returnValue = ""; } });
+window.addEventListener("beforeunload", event => { if (reviewDirty || unsavedDialogMessage()) { event.preventDefault(); event.returnValue = ""; } });
 $("search").addEventListener("input", () => { page = 0; libraryGeneration++; search.changed(); });
 async function route(restored) {
   viewCleanup?.(); viewCleanup = null;
@@ -677,6 +684,8 @@ function videoSource(container, canStart) {
   const epoch = dialogEpoch, vaultId = catalog.id; let profile = { language: "en" }, importer, controller, videos = [], busy = false, languageEdited = false;
   const ownsDialog = () => dialog.open && dialogEpoch === epoch;
   const live = () => ownsDialog() && catalog.id === vaultId;
+  let pending = false, hasSavedCaptions = false;
+  const hasPendingInput = () => pending || videos.some(video => video.chosen && !video.saved);
   const dispose = () => { controller?.abort(); importer?.close(); importer = null; };
   dialogCleanup = dispose;
   rpc({ op: "video-settings" }).then(value => { if (live() && !languageEdited && !busy) language.value = value.language; }).catch(error => { if (live()) $("dialog-error").textContent = error.message; });
@@ -700,17 +709,23 @@ function videoSource(container, canStart) {
       return;
     }
     let target = find;
-    if (!section.open) target = section.querySelector("summary");
+    if (!done.hidden) target = done;
+    else if (!section.open) target = section.querySelector("summary");
     else if (batch && !retry.hidden) target = retry;
     else if (batch && !importButton.disabled) target = importButton;
     target.focus();
   }
-  function invalidate() { if (busy) return; dispose(); videos = []; preview.replaceChildren(); status.textContent = ""; progress.hidden = true; find.textContent = "Find transcripts"; render(); }
+  function invalidate() { if (busy) return; pending = true; dispose(); videos = []; preview.replaceChildren(); status.textContent = ""; progress.hidden = true; find.textContent = "Find transcripts"; render(); }
   urls.addEventListener("input", invalidate);
   language.addEventListener("input", () => { languageEdited = true; invalidate(); });
   function render() {
-    importButton.hidden = !videos.length; retry.hidden = !videos.some(video => video.chosen && video.status === "Failed");
+    retry.hidden = !videos.some(video => video.chosen && video.status === "Failed");
     const selected = videos.filter(video => video.chosen && !video.saved).length;
+    const complete = live() && !busy && videos.length > 0 && !hasPendingInput();
+    done.hidden = !complete;
+    chooseFile.hidden = complete;
+    importButton.hidden = !videos.length || complete;
+    for (const video of videos) video.check.disabled = busy || video.saved;
     importButton.textContent = `Import captions from ${selected} video${selected === 1 ? "" : "s"}`; importButton.disabled = busy || !selected || !live();
     retry.textContent = `Retry ${videos.filter(video => video.chosen && video.status === "Failed").length} failed`; retry.disabled = busy || !live();
   }
@@ -756,7 +771,8 @@ function videoSource(container, canStart) {
       for (const video of videos) {
         const row = el("li"), label = el("label"), check = el("input", null, { type: "checkbox" }); check.checked = true;
         const outcome = el("p", "Not started", { class: "muted" }); label.append(check, document.createTextNode(video.title)); row.append(label, outcome); list.append(row);
-        video.check = check; video.outcome = outcome; check.onchange = () => { video.chosen = check.checked; render(); };
+        video.check = check; video.outcome = outcome;
+        check.onchange = () => { video.chosen = check.checked; render(); };
       }
       for (const message of unavailable) list.append(el("li", message));
       status.textContent = unavailable.length
@@ -781,7 +797,7 @@ function videoSource(container, canStart) {
     if (busy || !live() || !videos.length || uncertain) return;
     if (requests.readOnly) { $("dialog-error").textContent = "Reload and check saved work before importing more captions."; return; }
     if (!canStart()) { $("dialog-error").textContent = "Wait for the selected file to finish loading"; return; }
-    controller = new AbortController(); cancel.disabled = false; freeze(true);
+    pending = true; controller = new AbortController(); cancel.disabled = false; freeze(true);
     const batch = videos.filter(video => video.chosen && !video.saved && (!failedOnly || video.status === "Failed"));
     try {
       const { importVideos, importSummary, captionInput } = await import("./video.js");
@@ -797,23 +813,36 @@ function videoSource(container, canStart) {
         update: video => { if (live()) { video.outcome.textContent = video.error ? `${video.status}: ${video.error}` : video.status; status.textContent = `${batch.filter(item => item.saved).length} of ${batch.length} saved · ${video.status}`; } },
       });
       if (live()) {
+        if (result.saved) hasSavedCaptions = true;
         status.textContent = requests.readOnly
           ? "Import paused. Copy your input, then reload and check saved captions."
           : importSummary(batch, result, controller.signal.aborted);
         await refresh();
+        if (live() && !requests.readOnly && !uncertain && !controller.signal.aborted &&
+            batch.length && videos.every(video => !video.chosen || video.saved)) {
+          pending = false;
+          const count = videos.filter(video => video.saved).length;
+          status.textContent = `Captions for ${count} video${count === 1 ? "" : "s"} are in your library.`;
+        }
       }
     } catch (error) { if (live()) $("dialog-error").textContent = error.message; }
     finally { dispose(); finish(true); }
   }
   const importButton = button("Import captions", () => runBatch(false), true), retry = button("Retry failed", () => runBatch(true));
-  const progress = el("div", null, { role: "group", "aria-label": "Video import progress" }); progress.hidden = true; progress.append(status, cancel, button("Choose a caption file", () => { const file = container.querySelector("input[type=file]"); file?.focus(); file?.click(); }));
-  controls.append(find, importButton, retry); section.append(controls, preview); container.append(progress); render(); return section;
+  const done = button("Done", closeDialog, true);
+  done.setAttribute("aria-describedby", status.id);
+  const chooseFile = button("Choose a caption file", () => { const file = container.querySelector("input[type=file]"); file?.focus(); file?.click(); });
+  const progress = el("div", null, { role: "group", "aria-label": "Video import progress" });
+  progress.hidden = true;
+  progress.append(status, done, cancel, chooseFile);
+  controls.append(find, importButton, retry); section.append(controls, preview); container.append(progress); render();
+  return { section, hasPendingInput, hasSavedCaptions: () => hasSavedCaptions };
 }
 
 function addSource() {
   openDialog("Add a source", container => {
     const vaultId = catalog.id;
-    const videoSection = videoSource(container, () => !readingFile);
+    const { section: videoSection, hasPendingInput, hasSavedCaptions } = videoSource(container, () => !readingFile);
     container.append(el("p", "Paste something worth keeping, or choose a UTF-8 text, Markdown or caption file (up to 512 KiB). Caption timing and originals stay in your library."));
     const title = field(container, "Title", "text", "", { maxlength: "500", required: "" }), text = field(container, "Source text", "textarea", "", { placeholder: "An article, a useful passage, your notes…", maxlength: "500000" }), file = field(container, "Or choose a file", "file", "", { accept: ".txt,.md,.markdown,.vtt,.srt,text/plain,text/markdown,text/vtt,application/x-subrip" });
     const provenance = el("details"); provenance.hidden = true; provenance.append(el("summary", "Transcript details (optional)"));
@@ -821,6 +850,13 @@ function addSource() {
     for (const [value, label] of [["unknown", "Unknown"], ["manual", "Manual captions"], ["automatic", "Automatic captions"]]) origin.append(el("option", label, { value }));
     origin.value = "unknown"; provenance.append(el("p", "These details do not contact the video site. Different details on re-import are kept as another attribution.", { class: "muted" })); container.append(provenance);
     let original = null, fileName = "source.txt", fileRead = 0, readingFile = false, captionFile = false, cueCount = 0, titleEdited = false; const epoch = dialogEpoch;
+    sourceDraftMessage = () => {
+      const manual = title.value || text.value || original || readingFile;
+      const video = hasPendingInput();
+      if (!manual && !video) return "";
+      const draft = manual && video ? "unsaved source draft and video choices" : manual ? "unsaved source draft" : "video URLs and choices";
+      return `Discard the ${draft}?` + (hasSavedCaptions() ? " Saved captions will stay in your library." : "");
+    };
     title.addEventListener("input", () => { titleEdited = true; });
     const fileStatus = el("p", "Using pasted text", { class: "muted", role: "status" }); container.append(fileStatus);
     const retainedFileStatus = () => original ? `Retained original: ${fileName}${captionFile ? ` · ${cueCount} cues with preserved timing` : ""}` : "Using pasted text";
