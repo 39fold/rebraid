@@ -3,6 +3,7 @@ import { createModelChoices } from "./model-choices.js";
 import { createDraftSaver } from "./draft-save.js";
 const $ = id => document.getElementById(id);
 const main = $("content"), dialog = $("dialog"), body = $("dialog-body");
+const welcome = $("welcome");
 let worker, workerFailed = false, uncertain = null, recoveryNumber = 0;
 try { worker = new Worker("./worker.js", { type: "module" }); } catch { workerFailed = true; }
 let sequence = 0, generation = 0, libraryGeneration = 0, selected = null, catalog, page = 0, dialogDirty = false, reviewDirty = false, timer, dialogOrigin, dialogEpoch = 0, dialogBusy = false, questionDraft = "", modelBusy = false;
@@ -229,7 +230,7 @@ async function route(restored) {
     } else if (parts[0] === "connections") { const data = await rpc({ op: "connections" }); if (token !== generation) return; showConnections(data); }
     else if (parts[0] === "review" && parts[1]) { const review = await rpc({ op: "review", reviewId: parts[1] }); if (token !== generation) return; showReview(review); }
     else if (parts[0] === "reviews") { const reviews = await rpc({ op: "reviews" }); if (token !== generation) return; heading("Proposed changes", "Review", "A saved draft stays private until you publish the selected changes."); for (const review of reviews) { const a = el("a", review.titles.join(" · "), { href: `#review/${review.id}`, class: "card" }); main.append(a, el("p", `${review.titles.length} proposed change${review.titles.length === 1 ? "" : "s"}`, { class: "muted" })); } if (!reviews.length) main.append(el("p", "You're all caught up.")); }
-    else { heading("Your personal research library", "Separate sources. Connected understanding.", "Collect what you read and watch. Follow connections between passages and trace each idea back to its source."); main.append(button("Add a source", addSource, true)); main.append(el("h2", "Start with something you're curious about"), el("p", "Save text or Markdown from an article, book, meeting or personal interest. Rebraid keeps the original alongside the text you read."), el("p", "As your library grows, a few related passages will appear while you read. Keep the leads that interest you; reviewed Wiki pages remain separate.")); }
+    else main.replaceChildren(welcome);
     if (token === generation) {
       if (restored) renderCatalogue(restored); else await refresh();
       if (token === generation && !dialog.open && interactionGeneration === interactionAtStart && [focusAtStart, document.body, main].includes(document.activeElement)) {
@@ -972,6 +973,9 @@ $("setup-task").onclick = () => settings().catch(fail);
 $("dismiss-task").onclick = () => { if (!modelBusy && ["failed", "setup", "stopped"].includes(modelTaskView?.state)) clearModelFeedback(); };
 try {
   catalog = await rpc({ op: "boot" });
+  welcome.querySelector("button").onclick = addSource;
+  welcome.querySelector("#startup").remove();
+  welcome.querySelector("#introduction").hidden = false;
   for (const id of ["add", "ask", "settings", "backup", "review"]) $(id).disabled = false;
   await route();
   main.dataset.startup = "ready";
