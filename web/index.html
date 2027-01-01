@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fffbed">
-  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#062f29">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f4ec">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#102724">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' http://127.0.0.1:* http://[::1]:*; img-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <title>Rebraid · Your library</title><link rel="stylesheet" href="./style.css"><link rel="icon" href="./icon.svg" type="image/svg+xml">
@@ -18,15 +18,77 @@
         <use href="./logo.svg#wordmark"></use>
       </svg>
     </a>
-    <nav aria-label="Main"><a href="#library" id="nav-library">Library</a><a href="#connections" id="nav-connections">Connections</a></nav>
-    <div class="actions"><button id="review" hidden disabled>Review <span id="review-count"></span></button><button id="settings" aria-label="Settings" disabled>Settings</button><button class="primary" id="add" disabled>Add source</button></div>
+    <nav aria-label="Main">
+      <a href="#library" id="nav-library"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 4h4v16H3zM10 4h3v16h-3zM15.5 5l3.5-1 3 15-3.5 1zM3 8h4m3 8h3"/>
+      </svg>Library</a>
+      <a href="#connections" id="nav-connections"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="5" cy="13" r="3"/><circle cx="16" cy="5" r="3"/><circle cx="19" cy="18" r="3"/>
+        <path d="m7.5 11 6-4M8 14l8 3m.7-9 1.6 7"/>
+      </svg>Connections</a>
+    </nav>
+    <div class="actions">
+      <button id="review" hidden disabled>Review <span id="review-count"></span></button>
+      <button id="settings" aria-label="Settings" title="Settings" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m6 0h8M3 17h8m6 0h4"/><circle cx="10" cy="7" r="3"/><circle cx="14" cy="17" r="3"/></svg><span>Settings</span></button>
+      <button class="primary add-source" id="add" disabled>Add source</button>
+    </div>
   </header>
-  <div class="shell"><aside aria-label="Library navigator" id="navigator">
-    <div class="aside-title"><h2>Your library</h2><button id="ask" disabled>Ask</button></div>
-    <label for="search">Find in your library</label><input id="search" type="search" placeholder="Search titles…" maxlength="300" autocomplete="off">
-    <ul id="library-list" class="library-list"></ul><div id="pagination" class="pagination"></div>
-    <p class="storage-note">Saved in this browser.<br><button class="text-button" id="backup" disabled>Download a backup</button></p>
-  </aside><main id="content" tabindex="-1" aria-busy="true" data-startup="loading"><p class="eyebrow">Your personal research library</p><h1>Separate sources. Connected understanding.</h1><p id="startup">Opening your library…</p><noscript>Enable JavaScript to open your local library.</noscript></main></div>
+  <div class="shell">
+    <aside aria-label="Library navigator" id="navigator">
+      <div class="aside-title">
+        <h2>Your library</h2>
+        <button id="ask" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16Q2 14 2 10.5C2 0 22 0 22 10.5Q22 19 11 18L4 21zM8 11h.1m3.9 0h.1m3.9 0h.1"/></svg>Ask</button>
+      </div>
+      <div class="search">
+        <label class="visually-hidden" for="search">Find in your library</label>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>
+        </svg>
+        <input id="search" type="search" placeholder="Search titles…" maxlength="300" autocomplete="off">
+      </div>
+      <ul id="library-list" class="library-list"></ul>
+      <div id="pagination" class="pagination"></div>
+      <p class="storage-note">Saved in this browser.<br><button class="text-button" id="backup" disabled>Download a backup</button></p>
+    </aside>
+    <main id="content" tabindex="-1" aria-busy="true" data-startup="loading">
+      <div id="welcome">
+        <svg class="book" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 200" aria-hidden="true"
+             fill="none" stroke="#122f2b" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round">
+          <ellipse cx="178" cy="178" rx="129" ry="9" fill="#122f2b" opacity=".12" stroke="none"/>
+          <!-- A cloth cover, turned pages and a ribbon bookmark. -->
+          <path fill="#46bca1" d="M40 117q80-23 138 16 63-47 140-24l-13 59q-71-6-111 11-13 12-30 2-48-18-111-8Z"/>
+          <path fill="#fff4cb" d="M49 111q75-21 129 21 57-40 131-31l-10 58q-76-3-120 20-48-24-119-14Z"/>
+          <path fill="#fffdf3" d="M55 101q63-18 123 27 53-51 125-36l-14 59q-59-2-110 28-52-28-111-23Z"/>
+          <path d="m178 128 1 49M74 161q48-4 91 13m34-2q33-15 91-17" stroke-width="2"/>
+          <path d="M81 114q43-2 77 20m-74-8q35 0 65 16m-62-4q15-1 36 6m80-12q33-22 73-22m-72 34q25-16 68-22m-44 24q20-8 36-9" stroke-width="2.6"/>
+          <path fill="#ff775d" d="M107 156q-7 16-4 36l10-9 8 10q-2-17 4-33Z"/>
+          <!-- Three threads lead from the book into the bulb. -->
+          <g stroke-width="7">
+            <path stroke="#249c82" d="M172 116C144 78 83 80 104 54c16-20 44 59 74 25"/>
+            <path stroke="#f46c53" d="M187 111c28-32 109-44 75-65-20-13-42 74-92 34"/>
+            <path stroke="#e9ad10" d="M179 117q3-20-5-36"/>
+          </g>
+          <g transform="rotate(12 183 48)">
+            <path fill="#ffe36a" d="M170 70c-1-14-17-15-17-34 0-36 59-36 59 0 0 18-15 22-16 34Z"/>
+            <path d="M179 68c1-9-12-32-4-32 6 0 7 17 10 12 4-5 3-16 9-13 5 3-7 23-7 33" stroke-width="2.5"/>
+            <path fill="#fffdf3" d="m170 69 26-1-2 12-7 6h-8l-7-5Z"/>
+            <path d="m173 75 21-2m-19 8 17-2"/>
+          </g>
+          <path stroke="currentColor" d="m131 26 10 5m-9 15 8-1m-2 19 8-6m74-45 7-9m-1 25 13-5m-15 22 11 3"/>
+          <path fill="#ffe36a" d="M59 50q2 15 14 16-13 2-14 16-3-14-15-16 13-1 15-16ZM307 42q2 11 11 12-9 1-11 12-2-10-11-12 10-2 11-12Z"/>
+          <path stroke="currentColor" d="m24 96 9 5m-15 15 12-1m297-22 9-7m-6 20 13-2"/>
+        </svg>
+        <h1>Separate sources. <span><em>Connected</em> understanding.</span></h1>
+        <p id="startup">Opening your library…</p>
+        <noscript>Enable JavaScript to open your local library.</noscript>
+        <div id="introduction" hidden>
+          <p>Collect what you read and watch. Follow connections between passages and trace each idea back to its source.</p>
+          <button class="primary add-source">Add a source</button>
+          <small>Paste text or choose a text, Markdown or caption file.</small>
+        </div>
+      </div>
+    </main>
+  </div>
   <div class="feedback">
     <div class="notice" id="notice" role="status" aria-live="polite"></div>
     <section id="task" class="task" aria-label="Assistant task" hidden><p id="task-status" role="status" aria-atomic="true"></p><p id="task-activity" class="muted" aria-live="off" hidden></p><p id="task-error" role="alert" hidden></p><button id="cancel-task">Cancel</button><button id="setup-task" hidden>Set up assistant</button><button id="dismiss-task" hidden>Dismiss</button></section>
