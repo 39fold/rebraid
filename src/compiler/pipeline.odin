@@ -78,16 +78,23 @@ candidate_pages :: proc(
 	}
 	return result, ""
 }
-integration_input :: proc(groups: []Group, pages: []Existing_Page) -> json.Object {
+integration_input :: proc(groups: []Group, pages: []Existing_Page, excerpt_limit: i64 = 500, compact := false) -> json.Object {
 	notes := make(json.Array)
-	for group in groups {append(&notes, group_object(group))}
+	for group in groups {
+		note := group_object(group)
+		if compact {
+			delete_key(&note, "claimIds")
+			delete_key(&note, "tags")
+		}
+		append(&notes, note)
+	}
 	existing := make(json.Array)
 	for page in pages {
 		body, _ := page.page["body"].(string)
-		excerpt, partial := prefix_units(body, 500)
+		excerpt, partial := prefix_units(body, excerpt_limit)
 		value := make(json.Object)
 		value["id"] = page.id
-		value["hash"] = page.hash
+		if !compact {value["hash"] = page.hash}
 		value["title"] = page.page["title"]
 		value["type"] = page.page["type"]
 		value["excerpt"] = excerpt
@@ -98,6 +105,17 @@ integration_input :: proc(groups: []Group, pages: []Existing_Page) -> json.Objec
 	result["groups"] = notes
 	result["existingPages"] = existing
 	return result
+}
+
+// Keep the complete choice of notes and page IDs together. Revisions, tags
+// and evidence are bound locally and need not be echoed by the model.
+integration_request :: proc(state: ^State, system: string, groups: []Group, pages: []Existing_Page) -> json.Object {
+	input := integration_input(groups, pages)
+	if fits(state, system, input) {return input}
+	for limit := i64(500); ; limit /= 2 {
+		input = integration_input(groups, pages, limit, true)
+		if limit == 0 || len(pages) == 0 || fits(state, system, input) {return input}
+	}
 }
 claim_object :: proc(claim: Claim, source_hash: string, body := "") -> json.Object {
 	value := make(json.Object)
@@ -113,21 +131,30 @@ rewrite_input :: proc(
 	claims: []Claim,
 	source_hash, action: string,
 	current: ^Existing_Page,
+	excerpt_limit: i64 = 1500,
+	compact := false,
 ) -> json.Object {
 	evidence := make(json.Array)
 	for id in group.ids {
-		value := claim_object(claims[id], source_hash)
+		value := make(json.Object)
+		if compact {
+			value["quote"] = claims[id].quote
+		} else {
+			value = claim_object(claims[id], source_hash)
+		}
 		value["id"] = f64(id)
 		append(&evidence, value)
 	}
 	result := make(json.Object)
-	result["note"] = group_object(group)
+	note := group_object(group)
+	if compact {delete_key(&note, "tags")}
+	result["note"] = note
 	result["evidence"] = evidence
 	result["action"] = action
 	result["existingPage"] = json.Null{}
 	if current != nil {
 		body := current.page["body"].(string)
-		excerpt, partial := prefix_units(body, 1500)
+		excerpt, partial := prefix_units(body, excerpt_limit)
 		value := make(json.Object)
 		value["title"] = current.page["title"]
 		value["type"] = current.page["type"]
@@ -136,6 +163,72 @@ rewrite_input :: proc(
 		result["existingPage"] = value
 	}
 	return result
+}
+
+// A group can hold four complete quotations. If they cannot travel together,
+// each request is authorised to cite only its own original IDs. Assemble the
+// responses before applying the usual whole-page and portable record checks.
+generate_rewrite :: proc(
+	state: ^State, system: string, group: Group, claims: []Claim,
+	source_hash, action: string, current: ^Existing_Page,
+) -> (json.Object, string) {
+	full := rewrite_input(group, claims, source_hash, action, current)
+	if fits(state, system, full) {return generate_object(state, "rewrite", system, full)}
+	Part :: struct {
+		input: json.Object,
+		ids: []int,
+	}
+	parts := make([dynamic]Part)
+	partial := strings.concatenate({system, " This is one part of a note. Return at most two paragraphs using only this part's evidence IDs."})
+	for start := 0; start < len(group.ids); {
+		part: Part
+		for end := len(group.ids); end > start; end -= 1 {
+			batch := group
+			batch.ids = group.ids[start:end]
+			prompt := system if len(batch.ids) == len(group.ids) else partial
+			for limit := i64(1500) if current != nil else i64(0); ; limit /= 2 {
+				input := rewrite_input(batch, claims, source_hash, action, current, limit, true)
+				if fits(state, prompt, input) {
+					part = Part{input, batch.ids}
+					break
+				}
+				if limit == 0 {break}
+			}
+			if len(part.ids) > 0 {break}
+		}
+		if len(part.ids) == 0 {return nil, "A complete quotation and the writing instructions exceed the context allowance. No proposal was saved."}
+		append(&parts, part)
+		start += len(part.ids)
+	}
+	if len(parts) == 1 {return generate_object(state, "rewrite", system, parts[0].input)}
+	if len(parts) > MAX_CALLS - state.calls {return nil, "Writing this note exceeds the model request budget. No proposal was saved."}
+	paragraphs, links := make(json.Array), make(json.Array)
+	for part in parts {
+		reply, error := generate_object(state, "rewrite", partial, part.input)
+		if error != "" {return nil, error}
+		values, ok := array(reply["paragraphs"], 2)
+		if !keys(reply, {"paragraphs", "links"}) || !ok || len(values) == 0 {return nil, "Invalid partial rewrite"}
+		for value in values {
+			paragraph, valid := object(value)
+			if !valid {return nil, "Invalid partial rewrite paragraph"}
+			references, valid_ids := ids(paragraph["evidenceIds"], len(claims) - 1)
+			if !valid_ids {return nil, "Invalid partial rewrite evidence IDs"}
+			for id in references {
+				if !has_id(part.ids, id) {return nil, "Rewrite cited evidence outside its supplied batch"}
+			}
+			append(&paragraphs, value)
+		}
+		if raw := reply["links"]; raw != nil {
+			if _, null := raw.(json.Null); !null {
+				items, valid := array(raw, 50)
+				if !valid {return nil, "Rewritten links exceed fifty titles"}
+				append(&links, ..items[:])
+			}
+		}
+	}
+	result := make(json.Object)
+	result["paragraphs"], result["links"] = paragraphs, links
+	return result, ""
 }
 same_citation_identities :: proc(before, after: json.Array) -> bool {
 	if len(before) != len(after) {return false}
@@ -306,7 +399,7 @@ compile_plan :: proc(
 		&state,
 		"integrate",
 		integrate_system,
-		integration_input(groups, candidates),
+		integration_request(&state, integrate_system, groups, candidates),
 	)
 	if integration_error != "" {return {}, integration_error}
 	if !keys(response, {"decisions"}) {return {}, "Integration returned unsupported fields"}
@@ -355,11 +448,8 @@ compile_plan :: proc(
 			   !is_null {return {}, "A new note cannot select an existing target"}
 		}
 		report(&state, "rewrite", len(changes) + 1, len(groups))
-		rewritten, rewrite_error := generate_object(
-			&state,
-			"rewrite",
-			rewrite_system,
-			rewrite_input(group, claims, validated.source_hash, action, current),
+		rewritten, rewrite_error := generate_rewrite(
+			&state, rewrite_system, group, claims, validated.source_hash, action, current,
 		)
 		if rewrite_error != "" {return {}, rewrite_error}
 		fields, page_error := rewrite_page(

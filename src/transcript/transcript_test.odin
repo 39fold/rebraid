@@ -64,6 +64,70 @@ vtt_space_only_rows_stay_in_their_timed_cue :: proc(t: ^testing.T) {
 }
 
 @(test)
+vtt_late_word_requires_a_matching_rolling_caption :: proc(t: ^testing.T) {
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
+	first :: "WEBVTT\n\n00:02.800 --> 00:06.950\nEarlier\n😀<00:00:06.960><c> word</c>\n\n"
+	roll :: "00:06.950 --> 00:06.960\n😀 word\n \n"
+	parsed, error := parse(first + roll, "vtt")
+	testing.expect(t, error == "" && len(parsed.cues) == 2, error)
+	if len(parsed.cues) == 2 {
+		cue := parsed.cues[0]
+		testing.expect(t, parsed.text == "Earlier\n😀 word\n\n😀 word")
+		testing.expect(t, cue.end_ms == 6950 && cue.end_label == "00:06.950")
+		testing.expect(t, len(cue.marks) == 1 && cue.marks[0] == Mark{6960, 10, "00:00:06.960"})
+	}
+	parsed, error = parse(
+		"WEBVTT\n\n00:01.000 --> 00:01.999\nOne<00:02.000> two\n\n00:01.999 --> 00:02.000\nOne two",
+		"vtt",
+	)
+	testing.expect(t, error == "" && len(parsed.cues) == 2, error)
+	for raw in ([]string{
+		first,
+		first + "00:06.950 --> 00:06.960\nDifferent line",
+		first + "00:06.951 --> 00:06.960\n😀 word",
+		first + "00:06.950 --> 00:06.961\n😀 word",
+		first + "00:06.950 --> 00:06.960\n😀<00:06.955> word",
+		"WEBVTT\n\n00:02.800 --> 00:06.949\n😀<00:06.960> word\n\n00:06.949 --> 00:06.960\n😀 word",
+		"WEBVTT\n\n00:02.800 --> 00:06.950\n<00:06.960>Earlier\n😀 word\n\n" + roll,
+		"WEBVTT\n\n00:02.800 --> 00:06.950\n😀 word<00:06.960>\n\n" + roll,
+		"WEBVTT\n\n00:02.800 --> 00:06.950\n😀<00:06.960> <00:06.960>word\n\n" + roll,
+		"WEBVTT\n\n00:02.800 --> 00:06.950\n😀<00:06.960> <00:06.940>word\n\n" + roll,
+		"WEBVTT\n\n00:02.800 --> 00:06.950\n😀<00:06.930> <00:06.920>word\n\n" + roll,
+		"WEBVTT\n\n00:02.800 --> 00:06.950\n😀<00:02.799> word\n\n" + roll,
+		"WEBVTT\n\n00:02.800 --> 00:06.950\n😀<00:06.96> word\n\n" + roll,
+	}) {
+		result, reason := parse(raw, "vtt")
+		testing.expect(t, reason != "" && len(result.cues) == 0 && result.text == "")
+	}
+	_, error = parse(first, "vtt")
+	testing.expect(t, strings.has_prefix(error, "Caption line 5:"))
+}
+
+@(test)
+rolling_prefix_requires_an_untimed_contiguous_redisplay :: proc(t: ^testing.T) {
+	previous := Cue{end_ms = 2000, text = "First\nAgain"}
+	hold := Cue{start_ms = 2000, end_ms = 2010, text = "Again", start = 13, end = 18}
+	next := Cue{start_ms = 2010, end_ms = 3000, text = "Again\nAgain"}
+	testing.expect(t, rolling_prefix(previous, hold, next) == 6)
+	for mode in ([]string{"gap", "overlap", "long", "speaker", "timed", "different", "no-new-row"}) {
+		middle, last := hold, next
+		switch mode {
+		case "gap": last.start_ms += 1
+		case "overlap": middle.start_ms -= 1
+		case "long": middle.end_ms += 1; last.start_ms += 1
+		case "speaker": last.speakers = []string{"Alice"}
+		case "timed": last.marks = []Mark{{time_ms = 2015, offset = 3}}
+		case "different": last.text = "Again!\nAgain"
+		case "no-new-row": last.text = "Again"
+		}
+		testing.expect(t, rolling_prefix(previous, middle, last) == 0, mode)
+	}
+}
+
+@(test)
 srt_keeps_millisecond_labels_multiline_text_and_empty_cues :: proc(t: ^testing.T) {
 	arena: mem.Dynamic_Arena; mem.dynamic_arena_init(&arena); defer mem.dynamic_arena_destroy(&arena)
 	context.allocator = mem.dynamic_arena_allocator(&arena)

@@ -7,10 +7,9 @@ import "core:math"
 import "core:strings"
 import "core:time"
 
-MAX_CHUNKS :: 32
 MAX_CHUNK_UNITS :: 12_000
 MAX_CLAIMS :: 256
-MAX_CALLS :: 128
+MAX_CALLS :: model.MAX_COMPILATION_CALLS
 MAX_RESPONSE_BYTES :: 128 << 10
 MAX_PLAN_BYTES :: 1 << 20
 MAX_DURATION :: 10 * time.Minute
@@ -35,6 +34,11 @@ Input :: struct {
 Options :: struct {
 	input_budget: int,
 	user_data:    rawptr,
+	rolling_gaps: []Rolling_Gap,
+}
+// Verified UTF-16 ranges occupied solely by a rolling caption's redisplay.
+Rolling_Gap :: struct {
+	start, end: i64,
 }
 Plan :: struct {
 	changes:     json.Array,
@@ -64,6 +68,7 @@ Group :: struct {
 Chunk :: struct {
 	start, end: i64,
 	text:       string,
+	passages:   []Chunk,
 }
 State :: struct {
 	input:    Input,

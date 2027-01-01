@@ -56,6 +56,17 @@ consolidation_reply :: proc(
 		testing.expect(f.t, ok)
 		append(&groups, Group{entry["title"].(string), "concept", nil, claim_ids})
 	}
+	if f.mode == "representative" {
+		selected := make([dynamic]Group)
+		for i in 0 ..< limit {
+			references := make([dynamic]int)
+			for j := i; j < len(groups); j += limit {
+				for id in groups[j].ids {if len(references) < 4 {append(&references, id)}}
+			}
+			append(&selected, Group{groups[i].title, "concept", nil, references[:]})
+		}
+		groups = selected
+	}
 	if correction && !f.repeat {
 		for len(groups) > limit {
 			merged := false
@@ -313,6 +324,49 @@ consolidation_reserves_full_policy_and_unicode_batches_at_default_context :: pro
 		len(seen) == 20,
 		"This related synthetic corpus fits the evidence bounds without dropping findings",
 	)
+}
+
+@(test)
+consolidation_leaves_room_for_writing_after_forty_extraction_requests :: proc(t: ^testing.T) {
+	arena: mem.Dynamic_Arena; mem.dynamic_arena_init(&arena); defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
+	claims := consolidation_claims(MAX_CLAIMS)
+	for &claim in claims {
+		claim.claim = strings.concatenate({claim.claim, strings.repeat(" Retain the applicable qualifications.", 6)})
+	}
+	fixture := Consolidation_Fixture{t = t, budget = 4438, mode = "representative"}
+	state := State {
+		options = {input_budget = fixture.budget, user_data = &fixture},
+		generate = consolidation_reply,
+		started = time.tick_now(),
+		calls = 40,
+	}
+	system, _ := instructions(Input{policy_body = #load("../../tests/fixtures/policy.md", string)}, CONSOLIDATE)
+	groups, error := consolidate(&state, system, claims)
+	testing.expect(t, error == "" && len(groups) > 0 && len(groups) <= 8, error)
+	testing.expect(t, state.calls == 40 + fixture.calls && state.calls + 1 + len(groups) <= MAX_CALLS)
+}
+
+@(test)
+consolidation_compares_long_findings_inside_the_checked_context :: proc(t: ^testing.T) {
+	arena: mem.Dynamic_Arena; mem.dynamic_arena_init(&arena); defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
+	claims := consolidation_claims(12)
+	for &claim in claims {
+		claim.claim = strings.concatenate({claim.claim, strings.repeat("Qualified \"result\" 😀. ", 48)})
+	}
+	fixture := Consolidation_Fixture{t = t, budget = 4438}
+	state := State {
+		options = {input_budget = fixture.budget, user_data = &fixture},
+		generate = consolidation_reply,
+		started = time.tick_now(),
+	}
+	system, _ := instructions(test_input(), CONSOLIDATE)
+	groups, error := consolidate(&state, system, claims)
+	testing.expect(t, error == "" && len(groups) <= 8 && fixture.corrections > 0, error)
+	seen := make(map[int]bool)
+	for group in groups {for id in group.ids {seen[id] = true}}
+	testing.expect(t, len(seen) == len(claims))
 }
 
 @(test)

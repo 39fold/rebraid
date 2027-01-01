@@ -40,12 +40,30 @@ context and library revision before generation. Reject stale results, tool calls
 and incomplete replies. A timeout or cancellation ends the task without retry.
 After a write starts, the storage transaction determines the outcome.
 
-**Prepare Wiki pages** extracts claims, groups them by subject and proposes
-page changes for review. If a quote is missing or ambiguous, or extraction
-is empty, one retry offers numbered passages from the complete chunk. Odin
-binds the chosen passage to its original text. Grouping uses only claim IDs
-from the current batch, up to four per group. One failed correction ends
+**Prepare Wiki pages** packs extraction batches to the checked context,
+including space for a correction, and shares the findings budget across
+unread batches. A missing or ambiguous quote or empty extraction gets one
+retry with numbered passages. Grouping uses only claim IDs from the current
+batch, up to four per group. When full findings crowd out comparisons,
+grouping can use abbreviated topic labels with the same IDs. Each pass
+must reduce the candidate count until at most eight notes remain. The
+review records extracted and selected counts separately. Selection can
+be representative, especially for sources with more than 32 findings.
+
+Integration can shorten existing page excerpts while keeping every candidate
+title and page ID. Writing uses complete quotations, splitting them across
+requests when necessary. Each reply may cite only its own batch. Odin binds
+the original hashes and UTF-16 spans and validates the combined page before
+creating a review. The configured context stays unchanged. A failed correction,
+an indivisible quotation that cannot fit, or an exhausted task budget ends
 preparation without a partial proposal.
+
+For rolling WebVTT, a row can appear at the end of one cue, alone for up to
+10 ms, then above the next row. When timing and text confirm this sequence,
+the compiler sends the first occurrence and new speech as numbered passages.
+Each ID maps to a continuous UTF-16 span in the retained source. Ambiguous
+tracks, speaker changes and newly timed repetitions keep their text. The
+original file, reading text, hashes and seek times remain authoritative.
 
 **Ask** cites reviewed claims by temporary ID. Odin resolves each reference
 to the saved page and its source passages. Save findings explicitly. Exact
@@ -78,8 +96,13 @@ validates the metadata and VTT before saving to the initiating library.
 | Captions | 4,000 cues, 10,000 inline marks, 100 attributions per source |
 | Commands and backup | 16 MiB per command or write plan, 140 MiB tar input |
 | Ask | 30 paragraphs and references, 2,000 UTF-16 units per paragraph, 10,000 per answer |
-| Compilation | 32 chunks, 256 claims, 128 calls, 10 minutes across the task |
+| Compilation | 500,000 source UTF-16 units, 256 claims, 128 calls, 10 minutes across the task |
 | Ollama | 15 s per Settings check, 30 s per task check, 2 min per Ask reply, 5 min per Wiki reply |
+
+Extraction leaves at least one call each for grouping, integration and
+rewriting. Corrections and additional calls share the same budget. Format-2
+reviews record the actual extraction batch count in `chunks`. Older builds
+that enforce a 32-chunk limit reject backups containing larger reviews.
 
 Ask shares the ten-minute task limit. Wiki progress reports model
 checks, waiting and incoming data. The worker validates the entire

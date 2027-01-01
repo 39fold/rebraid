@@ -4,6 +4,7 @@ import compiler "../compiler"
 import model "../model"
 import portable "../portable"
 import research "../research"
+import captions "../transcript"
 import "core:encoding/json"
 import "core:fmt"
 import "core:slice"
@@ -75,6 +76,27 @@ compile_selector :: proc(
 	for entry, index in ranked[:len(result)] {result[index] = entry.page}
 	return result, ""
 }
+// Use a single verified timing track. Ambiguous attributions keep the complete
+// canonical text. Never infer display repeats from text similarity alone.
+compilation_gaps :: proc(state: ^State, source: Source) -> ([]compiler.Rolling_Gap, string) {
+	records, _ := source.metadata["transcripts"].(json.Array)
+	if len(records) == 0 {return nil, ""}
+	record := records[0].(json.Object)
+	if text(record["format"]) != "vtt" {return nil, ""}
+	for other in records[1:] {
+		if text(other.(json.Object)["originalHash"]) != text(record["originalHash"]) {return nil, ""}
+	}
+	parsed, _, error := parse_transcript_record(state, source.metadata, source.text, record)
+	if error != "" {return nil, error}
+	gaps := make([dynamic]compiler.Rolling_Gap)
+	for i := 2; i < len(parsed.cues); i += 1 {
+		previous, hold, next := parsed.cues[i-2], parsed.cues[i-1], parsed.cues[i]
+		prefix := captions.rolling_prefix(previous, hold, next)
+		if prefix > 0 {append(&gaps, compiler.Rolling_Gap{previous.end, next.start + prefix})}
+	}
+	return gaps[:], ""
+}
+
 compile_source :: proc(state: ^State, loaded: View, command: json.Object) -> json.Object {
 	source, error := verified_source(loaded, text(command["sourceHash"]))
 	if error != "" {return failure(error)}
@@ -132,12 +154,14 @@ compile_source :: proc(state: ^State, loaded: View, command: json.Object) -> jso
 	if !replies_ok {return failure("Compilation transcript is missing or exceeds its call bound")}
 	budget, budget_ok := portable.integer(command, "inputBudget", 1, 32768)
 	if !budget_ok {return failure("The checked model capacity is missing")}
+	gaps, gap_error := compilation_gaps(state, source)
+	if gap_error != "" {return failure(gap_error)}
 	replay := Replay {
 		replies = replies,
 	}
 	compiled, compile_error := compiler.compile_plan(
 		input,
-		compiler.Options{input_budget = int(budget), user_data = &replay},
+		compiler.Options{input_budget = int(budget), user_data = &replay, rolling_gaps = gaps},
 		replay_generate,
 		compile_selector,
 		compile_validator,

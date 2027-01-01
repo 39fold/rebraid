@@ -2,6 +2,7 @@
 package browser_core
 
 import portable "../portable"
+import model "../model"
 import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
@@ -239,6 +240,88 @@ caption_passage_mapping_survives_review_publication_and_rejects_split_surrogates
 	)
 	query["start"], query["end"] = f64(7), f64(8)
 	testing.expect(t, !transcript_page(&state, query)["ok"].(bool))
+}
+
+@(test)
+rolling_caption_compilation_cites_the_original_timed_occurrence_after_restore :: proc(t: ^testing.T) {
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
+	state: State
+	init(&state)
+	defer destroy(&state)
+	transcript_test_apply(t, &state, "init")
+	// Two identical spoken rows with separate word timings, each displayed three times.
+	raw :: "WEBVTT\n\n00:01.000 --> 00:02.990\nGo<00:02.000> 😀\n\n" +
+	       "00:02.990 --> 00:03.000\nGo 😀\n\n" +
+	       "00:03.000 --> 00:04.990\nGo 😀\n<00:03.125>Go 😀\n\n" +
+	       "00:04.990 --> 00:05.000\nGo 😀\n\n" +
+	       "00:05.000 --> 00:06.000\nGo 😀\nFinish.\n"
+	saved := transcript_test_apply(t, &state, "intake", transcript_test_input(raw))
+	hash := text(saved["id"])
+	if hash == "" {return}
+	body :: "Go 😀\n\nGo 😀\n\nGo 😀\nGo 😀\n\nGo 😀\n\nGo 😀\nFinish."
+	testing.expect(t, state.files[join("sources/", hash, "/source.txt")] == body)
+	command := transcript_test_command(&state, "compile")
+	command["sourceHash"], command["expectedRevision"], command["inputBudget"] = hash, f64(state.revision), f64(4438)
+	replies := make(json.Array)
+	for response, index in ([]string{
+		`{"claims":[{"claim":"Joined","quote":"Go 😀 Finish."}]}`,
+		`{"claims":[{"claim":"Repeated.","passageId":2}]}`,
+		`{"groups":[{"title":"Repeat","type":"concept","claimIds":[0]}]}`,
+		`{"decisions":[{"group":0,"action":"new","pageId":null}]}`,
+		`{"paragraphs":[{"text":"Repeated.","evidenceIds":[0],"operation":"append"}],"links":[]}`,
+	}) {
+		command["responses"] = replies
+		step, _ := object(run(&state, encode(command)))
+		request, ok := step["request"].(json.Object)
+		testing.expect(t, ok && state.pending == "", text(step["error"]))
+		if !ok {return}
+		if index < 2 {
+			input, _ := object(text(request["input"]))
+			rows, _ := input["passages"].(json.Array)
+			testing.expect(t, len(rows) == 3)
+			if len(rows) != 3 {return}
+			for expected, i in ([]string{"Go 😀", "Go 😀", "Finish."}) {
+				pair := rows[i].(json.Array)
+				testing.expect(t, len(pair) == 2 && number(pair[0]) == i64(i + 1) && text(pair[1]) == expected)
+			}
+		}
+		command["capture"] = step["capture"]
+		request["reply"] = response
+		append(&replies, request)
+	}
+	command["responses"] = replies
+	result := transcript_test_apply(t, &state, "compile", command)
+	id := text(result["id"])
+	if id == "" {return}
+	archive, error := export_archive(&state)
+	testing.expect(t, error == "")
+	restored: State
+	init(&restored)
+	defer destroy(&restored)
+	testing.expect(t, import_archive(&restored, transmute([]u8)archive) == "")
+	testing.expect(t, restored.files[join("sources/", hash, "/originals/", portable.digest(raw), ".bin")] == raw)
+	review, review_error := read_review(&restored, id)
+	testing.expect(t, review_error == "" && len(review.changes) == 1)
+	if len(review.changes) != 1 {return}
+	proof := review.changes[0].page.node.citations[0]
+	testing.expect(t, proof.quote == "Go 😀" && proof.start.(i64) == 20 && proof.end.(i64) == 25)
+	metadata, _ := file_object(&restored, join("sources/", hash, "/meta.json"))
+	query := obj()
+	query["sourceHash"], query["transcriptId"] = hash, transcript_summaries(metadata)[0].(json.Object)["id"]
+	query["start"], query["end"] = f64(20), f64(25)
+	timing := transcript_page(&restored, query)["result"].(json.Object)
+	testing.expect(t, number(timing["total"]) == 1 && number(timing["cues"].(json.Array)[0].(json.Object)["seekMs"]) == 3125)
+
+	coverage := review.root["compilation"].(json.Object)
+	for count in ([]int{1, 32, 33, model.MAX_EXTRACTION_BATCHES, model.MAX_EXTRACTION_BATCHES + 1}) {
+		coverage["chunks"] = f64(count)
+		review.root["compilation"] = coverage
+		_, parse_error := portable.review_parse(encode(review.root), id)
+		testing.expect(t, (parse_error == "") == (count <= model.MAX_EXTRACTION_BATCHES))
+	}
 }
 
 @(test)
