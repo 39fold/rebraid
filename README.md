@@ -1,4 +1,4 @@
-# Rebraid
+# <img src="web/logo.svg" alt="Rebraid" width="264">
 
 **Remember what you learned and where you learned it.**
 
