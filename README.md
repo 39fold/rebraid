@@ -6,6 +6,10 @@ Build a personal research library from what you read and watch. Discover
 connections, develop your understanding and return to the exact passages behind
 your findings.
 
+[Explore my Hubble wiki](https://39fold.github.io/#rebraid) to see how two
+passages helped me understand the repair. You can follow the connections in
+your browser. [More projects from 39fold](https://39fold.github.io/#work)
+
 Odin/Wasm handles library logic, compilation, evidence validation and layout.
 Semantic HTML/CSS and JavaScript provide the browser interface. Build, test and
 preview tooling uses Odin.
