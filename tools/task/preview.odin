@@ -64,7 +64,7 @@ parse_request :: proc(raw, host, origin: string) -> Request {
 }
 media_type :: proc(name: string) -> string {
 	if strings.has_suffix(name, ".html") {return "text/html; charset=utf-8"}
-	if strings.has_suffix(name, ".js") {return "text/javascript; charset=utf-8"}
+	if strings.has_suffix(name, ".js") || strings.has_suffix(name, ".mjs") {return "text/javascript; charset=utf-8"}
 	if strings.has_suffix(name, ".css") {return "text/css; charset=utf-8"}
 	if strings.has_suffix(name, ".svg") {return "image/svg+xml"}
 	if strings.has_suffix(name, ".wasm") {return "application/wasm"}

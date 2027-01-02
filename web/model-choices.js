@@ -1,9 +1,9 @@
 import { endpoint } from "./provider.js";
 
 /** Selection ownership and request lifetimes; transport stays in the worker. */
-export function createModelChoices(profile) {
+export function createModelChoices(profile, instruction = "Choose one, then save.") {
   let serial = 0;
-  const state = { items: profile ? [{ name: profile.model }] : [], selected: profile?.model ?? "", address: profile?.endpoint ?? "http://127.0.0.1:11434", optionsAddress: "", loading: false, message: "Find installed models to load the list." };
+  const state = { items: profile ? [{ name: profile.model, digest: profile.modelDigest }] : [], selected: profile?.model ?? "", address: profile?.endpoint ?? "http://127.0.0.1:11434", optionsAddress: "", loading: false, message: "Find installed models to load the list." };
   const canonical = value => { try { return endpoint(value); } catch { return ""; } };
   state.optionsAddress = profile ? canonical(profile.endpoint) : "";
   const available = () => !!canonical(state.address) && canonical(state.address) === state.optionsAddress && state.items.length > 0 && !state.loading;
@@ -24,7 +24,7 @@ export function createModelChoices(profile) {
       const selected = state.selected;
       state.items = items; state.optionsAddress = address;
       state.selected = items.some(item => item.name === selected) ? selected : "";
-      state.message = items.length ? `${items.length} installed model${items.length === 1 ? "" : "s"}. Choose one, then save.` : "Ollama returned no local models. Your address and other settings are kept.";
+      state.message = items.length ? `${items.length} installed model${items.length === 1 ? "" : "s"}. ${instruction}` : "Ollama returned no local models. Your address and other settings are kept.";
     } catch (error) {
       if (request !== serial) return;
       state.message = `${error.message} ${state.items.length ? `Previous selection retained for ${state.optionsAddress}.` : "Your settings are kept."}`;

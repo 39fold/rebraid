@@ -44,6 +44,9 @@
 !/web/provider.js
 !/web/requests.js
 !/web/storage.js
+!/web/database.js
+!/web/sqlite3.mjs
+!/web/sqlite3.wasm
 !/web/style.css
 !/web/sw.js
 !/web/video.js

@@ -21,6 +21,9 @@ WEB_FILES :: []string {
 	"provider.js",
 	"requests.js",
 	"storage.js",
+	"database.js",
+	"sqlite3.mjs",
+	"sqlite3.wasm",
 	"style.css",
 	"sw.js",
 	"worker.js",
@@ -32,6 +35,7 @@ NOTICES :: []string {
 	"licenses/Synthesis.MIT.txt",
 	"licenses/Odin.Zlib.txt",
 	"licenses/Odin.compiler-rt.txt",
+	"licenses/SQLite-runtime.txt",
 }
 PACKAGES :: []string {
 	"src/model",
@@ -170,16 +174,13 @@ build :: proc(root, work: string) -> bool {
 	}
 	names := make([dynamic]string)
 	for name in WEB_FILES {if name != "sw.js" {append(&names, name)}}
-	append(&names, "rebraid.wasm", "odin.js", "LICENSE", "NOTICE.md")
+	append(&names, "rebraid.wasm", "odin.js")
+	append(&names, ..NOTICES)
 	slice.sort(names[:])
 	fingerprint := strings.builder_make()
 	for name in names {value, _ := read(path(stage, name)); strings.write_string(&fingerprint, name); strings.write_string(&fingerprint, digest(value))}
-	// A worker-template or licence change also produces a fresh cache identity.
-	for name in ([]string{"sw.js", "licenses/Synthesis.MIT.txt", "licenses/Odin.Zlib.txt", "licenses/Odin.compiler-rt.txt"}) {
-		value, _ := read(
-			path(stage, name),
-		); strings.write_string(&fingerprint, name); strings.write_string(&fingerprint, digest(value))
-	}
+	worker_template, _ := read(path(stage, "sw.js"))
+	strings.write_string(&fingerprint, digest(worker_template))
 	version := digest(strings.to_string(fingerprint))[:20]
 	metadata := make(
 		json.Object,
@@ -190,8 +191,7 @@ build :: proc(root, work: string) -> bool {
 	assets := make([dynamic]string); append(&assets, "./", "./build-info.json")
 	for name in names {append(&assets, cat("./", name))}
 	asset_json, _ := json.marshal(assets[:])
-	sw, _ := read(path(stage, "sw.js"))
-	sw, _ = strings.replace_all(sw, `"BUILD_VERSION"`, cat(`"`, version, `"`))
+	sw, _ := strings.replace_all(worker_template, `"BUILD_VERSION"`, cat(`"`, version, `"`))
 	sw, _ = strings.replace_all(sw, `["BUILD_ASSETS"]`, string(asset_json))
 	if !write(path(stage, "sw.js"), sw) {return false}
 	output := path(root, "dist/browser")
@@ -204,7 +204,6 @@ build :: proc(root, work: string) -> bool {
 	all := make(
 		[dynamic]string,
 	); append(&all, ..names[:]); append(&all, "sw.js", "build-info.json")
-	for name in NOTICES {if strings.has_prefix(name, "licenses/") {append(&all, name)}}
 	for name in TEST_FILES {append(&all, cat("tests/", name))}
 	for name in all {
 		value, read_error := read(path(stage, name))

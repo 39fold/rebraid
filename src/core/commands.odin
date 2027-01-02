@@ -95,6 +95,40 @@ page_item :: proc(state: ^State, loaded: View, id: string) -> json.Object {
 	}
 	return failure("This Wiki page is no longer in the library")
 }
+// The worker has already validated the library at load or commit. Only parse
+// the requested revision here, avoiding a full library scan per indexed page.
+embedding_input :: proc(state: ^State, command: json.Object) -> json.Object {
+	id := text(command["itemId"])
+	if !portable.uuid(id) {return failure("Invalid Wiki page identity")}
+	raw := state.files[note_path(id)]
+	if raw == "" || portable.digest(raw) != text(command["revision"]) {
+		return failure("The Wiki page changed before indexing")
+	}
+	page, ok := portable.parse_page(raw, id)
+	if !ok {return failure("The Wiki page could not be read")}
+	return success(embedding_chunks(join(page.node.title, "\n\n", page.node.body)))
+}
+
+// Keep every scalar exactly once. Prefer a word boundary in the last quarter.
+embedding_chunks :: proc(content: string) -> json.Array {
+	input := content
+	chunks := make(json.Array)
+	for len(input) > 0 {
+		end, boundary, units := len(input), 0, 0
+		for c, offset in input {
+			units += 2 if c > 0xffff else 1
+			if units > 2048 {
+				end = boundary if boundary > 0 else offset
+				break
+			}
+			if units >= 1536 && (c == ' ' || c == '\n') {boundary = offset + 1}
+		}
+		append(&chunks, input[:end])
+		input = input[end:]
+	}
+	return chunks
+}
+
 run :: proc(state: ^State, raw: string) -> string {
 	command, parse_error := object(raw)
 	if parse_error != "" {return encode(failure(parse_error))}
@@ -107,6 +141,8 @@ run :: proc(state: ^State, raw: string) -> string {
 		keys = join(keys, "|vaultId|title")
 	case "library", "status":
 		keys = join(keys, "|query|kind|page")
+	case "sqlite-status":
+		keys = join(keys, "|pageRevisions")
 	case "intake", "inspect-intake":
 		keys = join(keys, "|title|fileName|original|sourceUrl|language|captionOrigin")
 	case "youtube-language":
@@ -127,6 +163,8 @@ run :: proc(state: ^State, raw: string) -> string {
 		keys = join(keys, "|sourceHash|title|start|end")
 	case "edit-page":
 		keys = join(keys, "|itemId|revision|body")
+	case "embedding-input":
+		keys = join(keys, "|itemId|revision")
 	case "review":
 		keys = join(keys, "|reviewId")
 	case "draft":
@@ -165,6 +203,7 @@ run :: proc(state: ^State, raw: string) -> string {
 	if op ==
 	   "abort" {delete(state.pending, state.allocator); state.pending = ""; return encode(success(true))}
 	if op == "init" {return encode(initialize(state, command))}
+	if op == "embedding-input" {return encode(embedding_input(state, command))}
 	if op == "inspect-intake" {return encode(inspect_intake(command))}
 	if op == "youtube-inputs" {return encode(youtube_inputs(text(command["inputUrls"])))}
 	if op == "youtube-input" ||
@@ -178,9 +217,22 @@ run :: proc(state: ^State, raw: string) -> string {
 	switch op {
 	case "status", "library":
 		result = catalogue(state, loaded, command)
+	case "sqlite-status":
+		if !sqlite_pages_match(loaded.pages, command["pageRevisions"]) {
+			return encode(failure("The saved Wiki pages do not match their SQLite revisions."))
+		}
+		result = catalogue(state, loaded, command)
 	case "file-list":
 		paths := make(json.Array); for path in state.files {append(&paths, path)}
 		result = success(paths)
+	case "embedding-pages":
+		pages := make(json.Array)
+		for page in loaded.pages {
+			item := obj()
+			item["id"], item["title"], item["revision"] = page.node.id, page.node.title, page.node.hash
+			append(&pages, item)
+		}
+		result = success(pages)
 	case "intake":
 		result = intake(state, command)
 	case "youtube-capture":

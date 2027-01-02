@@ -14,13 +14,16 @@ Odin/Wasm handles library logic, compilation, evidence validation and layout.
 Semantic HTML/CSS and JavaScript provide the browser interface. Build, test and
 preview tooling uses Odin.
 
-Import UTF-8 text, Markdown and VTT/SRT captions into IndexedDB. Local Ollama
-models and a YouTube URL helper are optional; PDF intake and hosted AI providers
-are not implemented. See [architecture and targets](docs/ARCHITECTURE.md).
+Import UTF-8 text, Markdown and VTT/SRT captions into a local SQLite library.
+Local Ollama models and a YouTube URL helper are optional. PDF intake and hosted
+AI providers are not implemented. See [architecture and targets](docs/ARCHITECTURE.md).
 
 ## Build and open
 
 Use Odin revision `709b1cf` and ensure the LLVM `wasm-ld` linker is on `PATH`.
+The browser needs OPFS synchronous file handles in a worker and Web Locks.
+Use a regular browser window for your library. Private browsing may restrict
+file storage or discard it when the window closes.
 From the repository root:
 
 ```sh
@@ -34,7 +37,8 @@ drafts to save, stop the preview before rebuilding, then restart it and reload
 `/preview/`. Use `serve 9000` to choose a different port.
 
 The offline copy at `/` updates after all tabs on the origin close. For static
-deployment, serve `dist/browser/` over HTTPS. Builds install nothing. Opening
+deployment, serve `dist/browser/` over HTTPS with JavaScript MIME types for
+`.js` and `.mjs` and `application/wasm` for `.wasm`. Builds install nothing. Opening
 files directly with `file:` does not support the worker workflow.
 
 ## Use your library
@@ -62,19 +66,59 @@ paired passages closer. Check the evidence before drawing conclusions.
 
 ## Save and restore
 
-Libraries belong to a browser and origin: changing hostname or port opens a
-different library. Browser storage can be cleared or evicted; use **Settings →
-Download backup** regularly.
+Rebraid creates a SQLite database in the browser's origin-private file system
+(OPFS) on first launch. Changing browser profile, hostname or port opens a
+different library. Older browser libraries are left untouched. To bring one
+over, download a tar backup in the old version and restore it here.
+
+You don't need to export before closing. Rebraid saves changes to SQLite as
+you work. It starts a draft save after a short pause, after two seconds of
+continuous typing, or when you switch tabs. Wait for **Draft saved** before
+closing. Saving a draft never publishes it.
+
+If you try to close or reload with unsaved input or a save in progress, Rebraid
+asks the browser to warn you. Cancel the close to finish saving. Browsers can
+skip this warning, especially on mobile. A forced shutdown can lose recent
+edits. Submit any open forms you want to keep.
+
+In **Settings**, choose **Request persistent storage** if available. The browser
+can decline. Even when granted, clearing site data deletes the database.
+Use **Download a backup** regularly and keep the `.sqlite3` file somewhere
+safe outside the browser. You can open the file with ordinary SQLite tools.
+
+Choose the `.sqlite3` file or a format-2 tar backup under **Restore a Rebraid
+portable backup**, then **Inspect backup**. Check the library name and counts
+before confirming replacement. Backups contain private research in plain text.
+They exclude local settings, save receipts and rebuildable embeddings.
+
+Choose **Settings → Export Wiki as Markdown** to download a `.tar` archive.
+Extract it to get one `.md` file per published page, including metadata and
+quoted evidence. Only share pages whose contents you want to disclose.
+Use the full backup for restore, source originals, drafts and history.
+
+### Wiki embeddings
+
+In **Settings → Wiki embeddings**, check the local server address, choose
+**Find embedding models**, select an installed embedding model and click
+**Update embeddings**. Discovery lists local models. Rebraid checks embedding
+support before sending any page text. This selection is separate from Ask.
+
+Only an explicit update sends the published titles and bodies to that server.
+Saving works offline. Publishing an edit removes that page's old embeddings
+and Settings lists pages awaiting an update. Each completed page is saved
+immediately. After an interruption, run the update again with the same model
+to resume. Switching models rebuilds the index. After restoring a
+backup, select a model and rebuild. Search and Ask still use lexical matching.
+
+### Recovery
 
 If a save is uncertain, choose **Check whether it saved** for each pending
 change. If a check fails, **Keep input and stop waiting** lets you copy your
 text. Library changes stay paused in that tab until you reload. Check the saved
 work before trying again.
 
-Restore inspects a tar archive before requiring explicit library replacement.
-Backups exclude assistant settings and operational receipts. Unsaved dialogs,
-model work and temporary answers do not survive restart; back up alongside
-autosave.
+Unsaved dialogs, model work and temporary answers do not survive restart.
+Keep regular backups alongside autosave.
 
 ## YouTube URLs
 

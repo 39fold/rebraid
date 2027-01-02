@@ -4,7 +4,49 @@ package browser_core
 import portable "../portable"
 import "core:encoding/json"
 import "core:mem"
+import "core:strings"
 import "core:testing"
+
+@(test)
+sqlite_requires_exact_page_revisions :: proc(t: ^testing.T) {
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
+	id := "11111111-1111-4111-8111-111111111111"
+	other := "22222222-2222-4222-8222-222222222222"
+	hash := portable.digest("Published 😀\r\n")
+	pages := []portable.Page{{node = {id = id, hash = hash}}}
+	revisions := make(json.Object)
+	testing.expect(t, sqlite_pages_match(nil, revisions))
+	testing.expect(t, !sqlite_pages_match(pages, revisions))
+	revisions[other] = hash
+	testing.expect(t, !sqlite_pages_match(pages, revisions))
+	revisions[id] = hash
+	testing.expect(t, !sqlite_pages_match(pages, revisions))
+	delete_key(&revisions, other)
+	testing.expect(t, sqlite_pages_match(pages, revisions))
+	revisions[id] = portable.digest("Published 😀\n")
+	testing.expect(t, !sqlite_pages_match(pages, revisions))
+}
+
+@(test)
+embedding_chunks_preserve_unicode_and_bound_each_input :: proc(t: ^testing.T) {
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
+	first := strings.repeat("a", 2047)
+	input := join(first, "😀", strings.repeat(" word", 3500))
+	chunks := embedding_chunks(input)
+	testing.expect(t, len(chunks) <= 16 && text(chunks[0]) == first)
+	joined := strings.builder_make()
+	for chunk in chunks {
+		testing.expect(t, len(text(chunk)) > 0 && len(text(chunk)) <= 2050)
+		strings.write_string(&joined, text(chunk))
+	}
+	testing.expect(t, strings.to_string(joined) == input)
+}
 
 @(test)
 prepared_files_survive_command_arena_reset_without_publishing_early :: proc(t: ^testing.T) {

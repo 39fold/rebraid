@@ -9,7 +9,7 @@ the interface. A library works without a model or native helper.
 | `src/model/`, `src/portable/` | Unicode, Markdown, citations and portable records |
 | `src/transcript/`, `src/youtube/` | Captions, URLs and retrieval metadata |
 | `src/compiler/`, `src/research/`, `src/layout/` | Wiki proposals, cited answers and [map layout](../src/layout/README.md) |
-| `web/` | HTML, worker, IndexedDB and provider adapters |
+| `web/` | HTML, worker, SQLite on OPFS and provider adapters |
 | `build.odin`, `tools/` | Build, tests, preview and optional caption retrieval |
 
 ## Library and evidence
@@ -21,7 +21,7 @@ requests. Persistent data and write plans must outlive each command's arena.
   policy. Sources retain immutable originals alongside citation text. Every
   citation must match the source hash, exact quote and UTF-16 range. Captions
   retain timing, overlaps, repeats, speakers, language and origin.
-- **Writes.** Odin validates the proposed file tree. IndexedDB checks the
+- **Writes.** Odin validates the proposed file tree. The store checks the
   revision and previous bytes, then commits files and a receipt atomically.
   Resolve uncertain saves by operation ID. Keep user input and block further
   writes until the outcome is known or the library reloads.
@@ -29,9 +29,49 @@ requests. Persistent data and write plans must outlive each command's arena.
   Only explicit approval publishes saved decisions after verifying the count,
   policy, pages and evidence. Undo requires unchanged published bytes.
 - **Backup.** Export one snapshot without settings, receipts or indexes. Restore
-  validates paths, sizes, hashes and citations in a separate Wasm instance.
+  validates paths, sizes, hashes and citations in a separate Odin/Wasm instance.
   Confirmed replacement checks the inspected revision and commits atomically.
   Preserve compatibility files as inert bytes.
+
+## SQLite and the Wiki
+
+The worker loads the bundled [SQLite Wasm](../NOTICE.md) module alongside
+Odin. SQLite holds published Markdown as text, other format-2 files as blobs,
+the library revision, the last 256 save receipts and derived embeddings.
+The same database stores local assistant and video preferences.
+
+The worker uses SQLite's [OPFS sync access handle pool](https://sqlite.org/wasm/doc/trunk/persistence.md)
+in the `rebraid-library` directory. Each operation takes the origin's Web Lock,
+resumes the pool, opens `/rebraid.sqlite3`, then closes the connection and pauses
+the pool before releasing the lock. This serializes access across tabs without
+holding file handles during model calls. At startup the worker reserves at
+least three handles so SQLite can open its rollback journal even after an
+interrupted first launch. SQLite uses full synchronization.
+Index writes advance a generation counter separately
+from the library revision. Unsupported browsers report a storage error.
+There is no automatic migration or other library storage backend.
+
+On every SQLite load, export or restore, Odin compares the exact set of
+published page IDs and Markdown digests with the rows in `pages`. A page
+stored under `notes/` in the generic `files` table fails this check.
+The default backup copies the verified bytes and digests into a fresh SQLite file.
+Both SQLite and format-2 tar backups omit private preferences, receipts and
+derived vectors. Markdown export includes published pages only. SQLite restore
+checks the application ID, schema and integrity in a read-only
+connection before Odin validates the records. Only verified records enter
+the replacement transaction. The original database stays in place and local
+preferences survive. Browser persistence is optional and origin-bound.
+
+Each explicit indexing run checks a separately selected local model. Odin
+splits each published title and body into up to 16 consecutive passages of
+at most 2,048 UTF-16 units, preserving scalar boundaries. Ollama receives
+up to four per call with truncation disabled. Each complete page stores the
+ordered vectors as little-endian float32 values (up to 4,096 dimensions).
+Foreign keys tie them to the Markdown SHA-256 and the model digest and
+dimension. Replacing a page or model cascades to its vectors. Each page commits
+in its own transaction after every passage succeeds. A model switch takes
+effect with the first committed page. After interruption, an explicit update
+with the same model processes only pending pages. Restore clears the index.
 
 ## Assistant and connections
 
@@ -78,8 +118,7 @@ and kept leads. Rings indicate suggestions.
 
 The service worker caches application assets only. Use `/preview/` for
 the current build on the same origin. The offline copy at `/` updates once
-all tabs close. Rebraid uses `rebraid-browser-v1` and requires `rebraid` in
-the backup manifest. There is no automatic Sourcegrove migration.
+all tabs close. Rebraid requires `rebraid` in the backup manifest.
 The static preview accepts only allowlisted files on loopback. Explicit
 `local` mode adds caption retrieval with origin, session and job checks.
 The helper runs yt-dlp without cookies, plugins or media downloads. Odin
@@ -94,7 +133,7 @@ validates the metadata and VTT before saving to the initiating library.
 | Collections | 128 findings, 1,000 leads, 8,000 UTF-8 bytes per lead note, 4 MiB per collection |
 | Intake | 512 KiB per text or caption file, 100 videos, 4 MiB metadata |
 | Captions | 4,000 cues, 10,000 inline marks, 100 attributions per source |
-| Commands and backup | 16 MiB per command or write plan, 140 MiB tar input |
+| Commands and backup | 16 MiB per command or write plan, 140 MiB tar input, 192 MiB SQLite input |
 | Ask | 30 paragraphs and references, 2,000 UTF-16 units per paragraph, 10,000 per answer |
 | Compilation | 500,000 source UTF-16 units, 256 claims, 128 calls, 10 minutes across the task |
 | Ollama | 15 s per Settings check, 30 s per task check, 2 min per Ask reply, 5 min per Wiki reply |
@@ -111,7 +150,7 @@ Odin. The 1 MiB response limit covers all records combined.
 
 ## Future work
 
-Current storage uses IndexedDB and retrieval uses lexical matching. SQLite,
-semantic retrieval, PDF extraction and hosted providers remain proposals.
+Retrieval uses lexical matching. Semantic retrieval, PDF extraction and
+hosted providers remain proposals.
 Adoption requires browser tests for data preservation, resource use,
 cancellation and privacy. See [testing](TESTING.md).
