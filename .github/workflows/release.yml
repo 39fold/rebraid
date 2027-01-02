@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to publish or repair
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.ref_type == 'tag' && !github.event.deleted) ||
+      (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, 'Release-Assets: '))
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: Validate release tag
+        id: version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        shell: bash
+        run: |
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            tag=$INPUT_TAG
+          elif [[ $GITHUB_REF_TYPE == tag ]]; then
+            tag=$GITHUB_REF_NAME
+          else
+            tag=$(git interpret-trailers --parse <<< "$COMMIT_MESSAGE" | sed -n 's/^Release-Assets: //p')
+          fi
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || {
+            echo 'Expected a version such as v1.0.0 or v1.0.0-rc.1' >&2
+            exit 1
+          }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+    with:
+      release_tag: ${{ needs.version.outputs.tag }}
+
+  publish:
+    needs: [version, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency: release-${{ needs.version.outputs.tag }}
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Check out publishing script from the workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: tools/ci
+      - name: Package and publish the verified browser build
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+        shell: bash
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name "rebraid-browser-$COMMIT" --dir dist/browser
+          bash tools/ci/release.sh "$TAG" "$COMMIT"
