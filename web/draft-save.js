@@ -1,13 +1,22 @@
 /** Coordinate browser edits with the existing versioned, receipt-backed save. */
-export function createDraftSaver({ read, write, onState = () => {}, schedule = setTimeout, unschedule = clearTimeout, delay = 400 }) {
-  let edited = 0, saved = 0, pending = null, timer, error = null, stopped = false, result;
+export function createDraftSaver({ read, write, onState = () => {}, schedule = setTimeout, unschedule = clearTimeout, delay = 400, maxDelay = 2000 }) {
+  let edited = 0, saved = 0, pending = null, timer, deadline, error = null, stopped = false, result;
   const state = () => ({ dirty: edited !== saved, saving: pending !== null, error });
   const notify = () => onState(state());
-  const clear = () => { if (timer !== undefined) unschedule(timer); timer = undefined; };
+  const clear = () => {
+    if (timer !== undefined) unschedule(timer);
+    if (deadline !== undefined) unschedule(deadline);
+    timer = deadline = undefined;
+  };
+  function autosave() {
+    // A pending save already drains newer edits. Only an explicit retry clears an error.
+    if (!stopped && !pending && !error && edited !== saved) flush().catch(() => {});
+  }
   const queue = () => {
-    clear();
-    if (!stopped && !error && edited !== saved)
-      timer = schedule(() => { timer = undefined; flush().catch(() => {}); }, delay);
+    if (stopped || pending || error || edited === saved) return;
+    if (timer !== undefined) unschedule(timer);
+    timer = schedule(autosave, delay);
+    deadline ??= schedule(autosave, maxDelay);
   };
   async function flush() {
     clear();
@@ -19,7 +28,7 @@ export function createDraftSaver({ read, write, onState = () => {}, schedule = s
     pending = Promise.resolve().then(() => write(snapshot)).then(value => {
       saved = submitted; result = value; return value;
     }).catch(failure => { error = failure; throw failure; }).finally(() => {
-      pending = null; notify(); queue();
+      pending = null; notify();
     });
     notify();
     await pending;
@@ -28,6 +37,7 @@ export function createDraftSaver({ read, write, onState = () => {}, schedule = s
   }
   return {
     changed() { if (stopped) return; edited++; notify(); queue(); },
+    autosave,
     flush,
     state,
     acceptSaved() {

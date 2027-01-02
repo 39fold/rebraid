@@ -53,6 +53,12 @@ at and beyond the boundary, including existing records.
 
 - **Interface.** Check keyboard and screen-reader navigation, focus return,
   320px reflow, 200% text, 400% zoom, contrast, forced colours and reduced motion.
+- **Closing the tab.** Type continuously in a review, switch tabs, then check
+  that the latest edit survives reload without publication. Download a SQLite
+  backup immediately after editing and inspect the saved draft. Try reloading
+  with unsent source text and cancel the browser warning. Check the text is
+  intact. Verify clean reloads proceed without a prompt. Check protection
+  during a pending write, a conflict and a lost acknowledgement.
 - **Storage.** Exercise reload, quota failure, lost replies, concurrent edits
   and library replacement during model work. Preserve drafts and prevent stale
   writes. Round-trip format-2 backups with Unicode, citations and timed captions.

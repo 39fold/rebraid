@@ -1,4 +1,4 @@
-import { createRequests, createSearch } from "./requests.js";
+import { createRequests, createSearch, writesLibrary } from "./requests.js";
 import { createModelChoices } from "./model-choices.js";
 import { createDraftSaver } from "./draft-save.js";
 const $ = id => document.getElementById(id);
@@ -6,7 +6,8 @@ const main = $("content"), dialog = $("dialog"), body = $("dialog-body");
 const welcome = $("welcome");
 let worker, workerFailed = false, uncertain = null, recoveryNumber = 0;
 try { worker = new Worker("./worker.js", { type: "module" }); } catch { workerFailed = true; }
-let sequence = 0, generation = 0, libraryGeneration = 0, selected = null, catalog, page = 0, dialogDirty = false, reviewDirty = false, timer, dialogOrigin, dialogEpoch = 0, dialogBusy = false, questionDraft = "", modelBusy = false;
+let sequence = 0, generation = 0, libraryGeneration = 0, selected = null, catalog, page = 0, dialogDirty = false, timer, dialogOrigin, dialogEpoch = 0, dialogBusy = false, questionDraft = "", modelBusy = false;
+let activeDraft, pendingWrites = 0, interruptedWrite = false, pendingDownloads = 0;
 let interactionGeneration = 0, dialogCleanup, sourceDraftMessage, viewCleanup;
 let modelTaskView = null, modelSourceView = null;
 // A direct activation (including assistive technology) can arrive without
@@ -16,14 +17,22 @@ const operation = (op, args = {}) => ({ op, id: crypto.randomUUID(), now: new Da
 const requests = createRequests(worker, {
   onUncertain: updateRecoveries,
   onFailure: () => {
+    interruptedWrite = pendingWrites > 0;
     workerFailed = true; uncertain?.remove(); uncertain = null;
+    updateSaveStatus();
     main.setAttribute("aria-busy", "false");
     say("The library stopped responding. Keep unsaved text before reloading.");
   },
 });
 function rpc(command, progress) {
   if (workerFailed) return Promise.reject(Error("The library is unavailable. Keep unsaved text, then reload this page."));
-  return requests.send(command, progress);
+  if (!writesLibrary(command) && !["configure", "configure-video"].includes(command.op)) return requests.send(command, progress);
+  pendingWrites++;
+  updateSaveStatus();
+  return requests.send(command, progress).finally(() => {
+    pendingWrites--;
+    updateSaveStatus();
+  });
 }
 if (worker) worker.onmessage = ({ data }) => requests.receive(data);
 if (worker) worker.onerror = () => requests.terminal(Error("The library stopped responding. Keep any unsaved text, then reload this page."));
@@ -42,6 +51,7 @@ function updateRecoveries(entries) {
     showUncertain();
     for (const entry of entries) if (!entry.panel) addRecovery(entry);
   }
+  updateSaveStatus();
   renderModelFeedback();
 }
 function addRecovery(waiting) {
@@ -109,6 +119,7 @@ function openDialog(title, build) {
   dialogCleanup?.(); dialogCleanup = null; sourceDraftMessage = null;
   dialogEpoch++; dialogDirty = false; dialogOrigin = document.activeElement; $("dialog-title").textContent = title; body.replaceChildren(); $("dialog-error").textContent = "";
   build(body); if (!dialog.open) dialog.showModal();
+  updateSaveStatus();
   if (uncertain) showUncertain();
   (body.querySelector("input:not([type=file]), textarea, select, button") ?? $("close-dialog")).focus(); return true;
 }
@@ -125,6 +136,7 @@ dialog.addEventListener("cancel", event => { event.preventDefault(); closeDialog
 dialog.addEventListener("close", () => {
   if (dialog.open) return;
   dialogCleanup?.(); dialogCleanup = null; sourceDraftMessage = null; dialogEpoch++; dialogBusy = false;
+  updateSaveStatus();
   if (uncertain) showUncertain();
   // A delayed close event must not replace a newer task/editor focus target.
   const focused = document.activeElement;
@@ -210,7 +222,7 @@ function renderCatalogue(result) {
     (target ?? list.querySelector("a") ?? $("search")).focus();
   }
 }
-function navigateSafe() { return !reviewDirty || confirm("Leave this proposal with unsaved edits? Save the draft first to keep them."); }
+function navigateSafe() { return !activeDraft?.state().dirty || confirm("Leave this proposal with unsaved edits? Save the draft first to keep them."); }
 let lastHash = location.hash || "#library";
 const readingViews = new Map();
 function rememberView() {
@@ -218,8 +230,27 @@ function rememberView() {
   readingViews.set(lastHash, { x: scrollX, y: scrollY, href: main.contains(focused) ? focused.getAttribute("href") : null, timings: [...main.querySelectorAll("details[data-transcript]")].map(node => ({ id: node.dataset.transcript, open: node.open, offset: Number(node.dataset.offset ?? 0) })) });
 }
 document.addEventListener("click", event => { if (event.target.closest("a[href^='#']")) rememberView(); }, { capture: true });
-window.addEventListener("hashchange", () => { if (!navigateSafe()) { history.replaceState(null, "", lastHash); return; } reviewDirty = false; lastHash = location.hash; route().catch(fail); });
-window.addEventListener("beforeunload", event => { if (reviewDirty || unsavedDialogMessage()) { event.preventDefault(); event.returnValue = ""; } });
+window.addEventListener("hashchange", () => { if (!navigateSafe()) { history.replaceState(null, "", lastHash); return; } lastHash = location.hash; route().catch(fail); });
+function saveUncertain() { return uncertain || requests.readOnly || interruptedWrite; }
+function closeAtRisk() { return pendingWrites || pendingDownloads || saveUncertain() || activeDraft?.state().dirty; }
+function updateSaveStatus() {
+  const status = $("save-status");
+  const text = saveUncertain() ? "Save unconfirmed." : workerFailed ? "Library unavailable."
+    : pendingWrites ? "Saving changes…" : activeDraft?.state().dirty ? "Unsaved draft."
+    : pendingDownloads ? "Preparing download…" : "Saved in this browser.";
+  if (status.textContent !== text) status.textContent = text;
+  // A dialog can acquire unsaved input through file selection as well as typing.
+  if (dialog.open || closeAtRisk()) window.addEventListener("beforeunload", confirmClose);
+  else window.removeEventListener("beforeunload", confirmClose);
+}
+function confirmClose(event) {
+  if (!closeAtRisk() && !unsavedDialogMessage()) return;
+  event.preventDefault();
+  event.returnValue = true;
+  activeDraft?.autosave();
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) activeDraft?.autosave(); });
+window.addEventListener("pagehide", () => activeDraft?.autosave());
 $("search").addEventListener("input", () => { page = 0; libraryGeneration++; search.changed(); });
 async function route(restored) {
   viewCleanup?.(); viewCleanup = null;
@@ -603,12 +634,17 @@ function showReview(review) {
     },
     onState: state => {
       if (viewToken !== generation) return;
-      reviewDirty = state.dirty; if (compare) compare.hidden = !state.error;
+      updateSaveStatus(); if (compare) compare.hidden = !state.error;
       const text = state.error?.code === "UNRESOLVED" ? state.error.message : state.error ? `Draft not saved: ${state.error.message} Your edits are kept. Retry saving or compare the saved draft.` : state.saving ? "Saving draft…" : state.dirty ? "Unsaved changes" : "Draft saved";
       if (status.textContent !== text) status.textContent = text;
     },
   });
-  viewCleanup = () => { saver.dispose(); if (includeAll) includeAll.disabled = true; for (const item of inputs) { item.select.disabled = true; item.text.readOnly = true; } };
+  activeDraft = saver;
+  viewCleanup = () => {
+    saver.dispose(); activeDraft = null; updateSaveStatus();
+    if (includeAll) includeAll.disabled = true;
+    for (const item of inputs) { item.select.disabled = true; item.text.readOnly = true; }
+  };
   compare = button("Compare saved draft", node => action(node, async () => {
     const current = await rpc({ op: "reload" });
     if (current.id !== libraryId) throw Error("The open library changed. Your local text is kept; open the intended library before continuing.");
@@ -644,7 +680,7 @@ function showReview(review) {
       } else {
         container.append(el("p", "The proposal was published, rejected or changed. Copy any text you need before opening its saved version."));
         container.append(button("Discard my edits and open saved version", control => action(control, () => rpc({ op: "reload" }), async () => {
-          saver.dispose(); reviewDirty = false; dialogDirty = false; dialog.close(); await route();
+          dialogDirty = false; dialog.close(); await route();
         })));
       }
     });
@@ -659,13 +695,13 @@ function showReview(review) {
     if (!count || review.draft.some(item => item.decision === "pending")) throw Error("Choose Include or Leave out for every change before publishing");
     confirmation("Publish Wiki changes", `Publish ${count} selected change${count === 1 ? "" : "s"}?`, `APPLY ${count} CHANGES`, async confirmation => {
       await rpc(operation("approve", { vaultId: libraryId, reviewId: review.id, version: review.version, reviewHash: review.reviewHash, confirmation }));
-      saver.dispose(); reviewDirty = false; await refresh(); location.hash = "#reviews"; say("Wiki changes published");
+      saver.dispose(); await refresh(); location.hash = "#reviews"; say("Wiki changes published");
     });
   }), true), button("Reject proposal", node => action(node, async () => {
     await saver.flush(); if (viewToken !== generation || saver.state().dirty) return;
     confirmation("Reject proposal", "Keep the original evidence and saved draft in history; reject this proposal.", "REJECT 1 REVIEW", async confirmation => {
       await rpc(operation("reject", { vaultId: libraryId, reviewId: review.id, version: review.version, reviewHash: review.reviewHash, confirmation }));
-      saver.dispose(); reviewDirty = false; await refresh(); location.hash = "#reviews";
+      saver.dispose(); await refresh(); location.hash = "#reviews";
     });
   })));
   toolbar.append(compare); main.append(toolbar, status);
@@ -909,7 +945,7 @@ async function runModel(command, done) {
       task.message = (labels[stage] ?? "Working with your evidence…") + (Number.isSafeInteger(request) && request > 0 ? ` Step ${request}.` : "") + (activity[phase] ?? ""); renderModelFeedback();
     });
     await refresh(); if (catalog?.id !== originLibrary) { clearModelFeedback(); say("This result belongs to the previous library"); return; }
-    if (origin === generation && !reviewDirty && !dialog.open) { done(result); clearModelFeedback(); } else {
+    if (origin === generation && !activeDraft?.state().dirty && !dialog.open) { done(result); clearModelFeedback(); } else {
       task.state = "ready"; task.message = "Your result is ready";
       const open = button("Open result", () => {
         if (catalog?.id !== originLibrary) { clearModelFeedback(); say("This result belongs to the previous library"); return; }
@@ -939,8 +975,18 @@ function showAnswer(answer) {
   const toolbar = el("div", null, { class: "toolbar" }); toolbar.append(button("Save finding", node => action(node, () => rpc(operation("save-finding", { taskId: answer.taskId })), result => { node.replaceWith(link("answer", result.id, "Open saved finding")); refresh().catch(fail); say("Finding saved in your library"); }), true), button("Create Wiki brief", () => openDialog("Create a Wiki brief", container => { const title = field(container, "Brief title", "text", answer.question.slice(0, 120), { maxlength: "120" }); container.append(button("Create proposal", node => action(node, () => rpc(operation("brief", { taskId: answer.taskId, title: title.value })), result => { dialogDirty = false; dialog.close(); location.hash = `#review/${result.id}`; refresh().catch(fail); }), true)); }))); main.append(toolbar); main.focus();
 }
 async function downloadBackup(op = "export-sqlite") {
-  const { data } = await rpc({ op, vaultId: catalog?.id });
+  const vaultId = catalog.id;
   const wikiOnly = op === "export-markdown";
+  if (!wikiOnly && activeDraft?.state().dirty) {
+    if (activeDraft.state().error || saveUncertain()) {
+      if (!confirm("This backup may omit your unsaved draft. Download only what's saved in the library?")) return;
+    } else await activeDraft.flush();
+  }
+  pendingDownloads++;
+  updateSaveStatus();
+  let data;
+  try { ({ data } = await rpc({ op, vaultId })); }
+  finally { pendingDownloads--; updateSaveStatus(); }
   const sqlite = op === "export-sqlite";
   const url = URL.createObjectURL(new Blob([data], { type: sqlite ? "application/vnd.sqlite3" : "application/x-tar" }));
   const prefix = wikiOnly ? "rebraid-wiki" : "rebraid";
@@ -1095,7 +1141,7 @@ async function settings(resume) {
         const restored = await rpc({ op: "restore", vaultId: result.vaultId, token: result.token, confirmation });
         if (dialogCleanup === discard) dialogCleanup = null;
         try {
-          search.cancel(); libraryGeneration++; reviewDirty = false;
+          search.cancel(); libraryGeneration++;
           graphViews.clear(); readingViews.clear(); answerViews.clear(); questionDraft = "";
           $("search").value = ""; page = 0; catalog = restored; clearModelFeedback();
           lastHash = "#library"; history.replaceState(null, "", lastHash);
@@ -1124,6 +1170,7 @@ $("setup-task").onclick = () => settings().catch(fail);
 $("dismiss-task").onclick = () => { if (!modelBusy && ["failed", "setup", "stopped"].includes(modelTaskView?.state)) clearModelFeedback(); };
 try {
   catalog = await rpc({ op: "boot" });
+  updateSaveStatus();
   welcome.querySelector("button").onclick = addSource;
   welcome.querySelector("#startup").remove();
   welcome.querySelector("#introduction").hidden = false;
@@ -1138,6 +1185,7 @@ try {
 }
 catch (error) {
   main.dataset.startup = "failed"; main.setAttribute("aria-busy", "false");
+  $("save-status").textContent = "Library unavailable.";
   if ($("startup")) $("startup").replaceChildren(document.createTextNode(error.message));
   else main.append(el("p", error.message, { role: "alert" }));
   main.append(button("Try opening again", () => location.reload()));

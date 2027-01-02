@@ -42,6 +42,25 @@ test("search collapses bursts, limits in-flight reads and yields to navigation",
   assert.equal(calls.length, 2);
   search.changed(); search.cancel(); assert.equal(timers.size, 0);
 });
+test("continuous typing keeps the original two-second autosave deadline", async () => {
+  const timers = new Map(), writes = [];
+  let value = "";
+  const saver = createDraftSaver({
+    read: () => value, write: text => writes.push(text),
+    schedule: (run, delay) => { const id = {}; timers.set(id, { run, delay }); return id; },
+    unschedule: id => timers.delete(id),
+  });
+  saver.changed();
+  const deadline = [...timers.keys()].find(id => timers.get(id).delay === 2000);
+  for (value of ["a", "ab", "abc"]) saver.changed();
+  assert.equal(timers.size, 2);
+  assert.ok(timers.has(deadline));
+  timers.get(deadline).run();
+  saver.autosave();
+  await saver.flush();
+  assert.deepEqual(writes, ["abc"]);
+  assert.equal(timers.size, 0);
+});
 test("review autosave serializes edits, drains latest input and preserves failed or uncertain saves", async () => {
   const calls=[],states=[],timers=new Map();let value="first",sequence=0;
   const saver=createDraftSaver({read:()=>value,write:snapshot=>new Promise((resolve,reject)=>calls.push({snapshot,resolve,reject})),onState:state=>states.push({...state}),schedule:callback=>{timers.set(++sequence,callback);return sequence;},unschedule:id=>timers.delete(id)});
@@ -55,6 +74,7 @@ test("review autosave serializes edits, drains latest input and preserves failed
   calls[2].reject(Error("Synthetic conflict"));await assert.rejects(failed,/conflict/);
   assert.ok(saver.state().dirty);assert.equal(timers.size,0,"Conflicts must not trigger blind retry loops");assert.equal(value,"keep after failure");
   value="still retained";saver.changed();assert.equal(timers.size,0,"Typing must not clear a conflict and blindly resubmit");assert.ok(saver.state().error);
+  saver.autosave();assert.ok(saver.state().error,"Hiding the tab must not retry a conflict");
   const retry=saver.flush();await until(()=>calls.length===4);calls[3].resolve({version:4});await retry;
   value="uncertain";saver.changed();const uncertain=saver.flush();await until(()=>calls.length===5);
   value="after uncertain";saver.changed();assert.equal(calls.length,5,"No new write while original outcome is pending");
@@ -954,6 +974,7 @@ const waitFor = async (predicate, step="Expected application state") => {
   }
 };
 const app = () => frame.contentDocument;
+const canClose = () => frame.contentWindow.dispatchEvent(new frame.contentWindow.Event("beforeunload", { cancelable: true }));
 const click = text => {
   const control = [...app().querySelectorAll("button")].find(node=>node.textContent===text&&!node.disabled);
   assert.ok(control,"Missing enabled button: "+text);control.click();
@@ -982,8 +1003,34 @@ test("rendered intake, review, publication, reload and complete isolated-page gr
   await waitFor(()=>app().querySelector("h1")?.textContent==="Rendered research"&&!app().querySelector("dialog[open]"),"Source intake");
   click("Use a passage");fill("Page title","Rendered knowledge");click("Create proposal");
   await waitFor(()=>app().querySelector("h1")?.textContent==="Review before publishing","Open new review");
+  assert.ok(canClose());
+  const win = frame.contentWindow, status = app().getElementById("save-status");
   fill("Include this change","include");
+  assert.equal(status.textContent, "Unsaved draft.");
+  Object.defineProperty(app(), "hidden", { configurable: true, value: true });
+  try { app().dispatchEvent(new win.Event("visibilitychange")); }
+  finally { delete app().hidden; }
+  assert.equal(app().querySelector("main [role=status]").textContent, "Saving draft…");
+  assert.equal(canClose(), false, "Close warns until the worker acknowledges the draft");
   await waitFor(()=>app().querySelector("main [role=status]")?.textContent==="Draft saved","Autosave acknowledgement");
+  assert.ok(canClose());
+  assert.equal(status.textContent, "Saved in this browser.");
+  const original = win.HTMLAnchorElement.prototype.click, createURL = win.URL.createObjectURL;
+  const body = labelledField("Page text").value + "\n\nSaved before download.";
+  let download, filename;
+  try {
+    win.URL.createObjectURL = blob => { download = blob; return createURL(blob); };
+    win.HTMLAnchorElement.prototype.click = function() { filename = this.download; };
+    fill("Page text", body);
+    click("Download a backup");
+    assert.equal(app().querySelector("main [role=status]").textContent, "Saving draft…");
+    await waitFor(() => filename?.endsWith(".sqlite3"), "Download the latest draft");
+    const preview = await createEngine(await wasmReady());
+    await inspectDatabase(new Uint8Array(await download.arrayBuffer()), preview, 1);
+    const reviewId = win.location.hash.split("/")[1];
+    assert.equal(preview.command({ op: "review", reviewId }).result.draft[0].body, body);
+    assert.ok(canClose());
+  } finally { win.HTMLAnchorElement.prototype.click = original; win.URL.createObjectURL = createURL; }
   frame.contentWindow.__draftReload=true;frame.contentWindow.location.reload();
   await waitFor(()=>!frame.contentWindow.__draftReload&&app()?.querySelector("h1")?.textContent==="Review before publishing"&&[...app().querySelectorAll("label")].find(node=>node.textContent==="Include this change")?.control?.value==="include","Reload saved review");
   click("Publish selected");await waitFor(()=>app().querySelector("dialog[open]")&&app().getElementById("dialog-title").textContent==="Publish Wiki changes");
@@ -999,14 +1046,15 @@ test("rendered intake, review, publication, reload and complete isolated-page gr
 
 test("Settings lists pending Wiki pages and requires a separate embedding selection", async () => {
   const win = frame.contentWindow, prototype = win.Worker.prototype, original = prototype.postMessage;
-  let selected, discoveries = 0;
+  let selected, complete, discoveries = 0;
   prototype.postMessage = function(message, ...args) {
     const { command, requestId } = message;
     const reply = result => queueMicrotask(() => this.dispatchEvent(new win.MessageEvent("message", { data: { requestId, result } })));
     if (command.op === "models") { discoveries++; return reply([{ name: "test:embedding", digest: "a".repeat(64) }]); }
     if (command.op === "update-embeddings") {
       selected = command.profile;
-      return reply({ total: 1, pending: [], profile: selected, generation: command.generation + 1 });
+      complete = () => reply({ total: 1, pending: [], profile: selected, generation: command.generation + 1 });
+      return;
     }
     return original.call(this, message, ...args);
   };
@@ -1020,8 +1068,12 @@ test("Settings lists pending Wiki pages and requires a separate embedding select
     click("Find embedding models"); await waitFor(() => !model.disabled);
     assert.equal(model.value, ""); assert.ok(update.disabled);
     model.value = "test:embedding"; model.dispatchEvent(new win.Event("change", { bubbles: true }));
-    assert.ok(!update.disabled); update.click();
+    assert.ok(!update.disabled); assert.ok(canClose()); update.click();
+    await waitFor(() => complete);
+    assert.equal(canClose(), false, "A pending SQLite change alone protects the tab");
+    complete();
     await waitFor(() => section.textContent.includes("1 of 1 pages indexed") && !update.disabled);
+    assert.ok(canClose());
     assert.equal(selected.modelDigest, "a".repeat(64)); assert.equal(labelledField("Installed model").value, "");
   } finally {
     prototype.postMessage = original;
@@ -1262,6 +1314,8 @@ test("rendered autosave compares a conflicting saved draft without losing local 
     const output=engine.command(command);await store.commit(output,"synthetic other editor");
     const local="Independent evidence supports careful review.\n\n## My retained edit";fill("Page text",local);
     await waitFor(()=>app().querySelector("main [role=status]")?.textContent.startsWith("Draft not saved:"));
+    assert.equal(canClose(), false);
+    assert.ok(app().querySelector("main [role=status]").textContent.startsWith("Draft not saved:"));
     assert.equal([...app().querySelectorAll("label")].find(node=>node.textContent==="Page text").control.value,local);
     click("Compare saved draft");await waitFor(()=>app().getElementById("dialog-title").textContent==="Compare draft versions"&&app().querySelector("dialog[open]"));
     const fields=[...app().querySelectorAll("dialog label")];
@@ -1317,10 +1371,15 @@ test("rendered uncertain autosave resolves its real receipt and restores editor 
   };
   try {
     editor.focus();fill("Page text",editor.value+"\n\n## Receipt recovery");
+    assert.equal(canClose(), false);
+    assert.equal(app().querySelector("main [role=status]").textContent, "Saving draft…");
     await waitFor(()=>intercepted&&app().getElementById("notice").querySelector("button"));
+    assert.equal(canClose(), false);
+    assert.equal(app().getElementById("save-status").textContent, "Save unconfirmed.");
     assert.equal(app().activeElement,editor,"Background uncertainty must not steal focus from typing");
     const check=app().getElementById("notice").querySelector("button");check.focus();check.click();
     await waitFor(()=>app().querySelector("main [role=status]")?.textContent==="Draft saved"&&!app().getElementById("notice").querySelector("button"));
+    assert.ok(canClose());
     assert.equal(app().activeElement,editor,"Receipt recovery returns to the initiating editor");
   }finally{prototype.postMessage=original;if(target&&receive)target.onmessage=receive;}
 });
@@ -2332,6 +2391,7 @@ test("rendered missing receipt releases the original form without resubmission",
     win.confirm = () => true;
     app().getElementById("close-dialog").click();
     assert.ok(!app().querySelector("dialog[open]"));
+    assert.equal(canClose(), false, "An unresolved save remains protected after the form closes");
   } finally { prototype.postMessage = post; win.confirm = confirm; }
 });
 

@@ -67,9 +67,19 @@ Rebraid creates a SQLite database in the browser's origin-private file system
 different library. Older browser libraries are left untouched. To bring one
 over, download a tar backup in the old version and restore it here.
 
+You don't need to export before closing. Rebraid saves changes to SQLite as
+you work. It starts a draft save after a short pause, after two seconds of
+continuous typing, or when you switch tabs. Wait for **Draft saved** before
+closing. Saving a draft never publishes it.
+
+If you try to close or reload with unsaved input or a save in progress, Rebraid
+asks the browser to warn you. Cancel the close to finish saving. Browsers can
+skip this warning, especially on mobile. A forced shutdown can lose recent
+edits. Submit any open forms you want to keep.
+
 In **Settings**, choose **Request persistent storage** if available. The browser
 can decline. Even when granted, clearing site data deletes the database.
-Use **Download SQLite backup** regularly and keep the `.sqlite3` file somewhere
+Use **Download a backup** regularly and keep the `.sqlite3` file somewhere
 safe outside the browser. You can open the file with ordinary SQLite tools.
 
 Choose the `.sqlite3` file or a format-2 tar backup under **Restore a Rebraid
