@@ -36,6 +36,7 @@ Keep the Odin archive checksum, revision and compiler guard in sync.
 
 ```sh
 bash tools/ci/browser_test.sh  # Synthetic runner tests
+bash tools/ci/release_test.sh  # Offline release checks
 bash tools/ci/browser.sh       # Headless Chrome on Linux
 ```
 
@@ -45,6 +46,25 @@ or `CHROMEWEBDRIVER` (driver directory) to override discovery.
 Inspect `run.json`, the last valid `browser.json`, logs and screenshots under
 `.cache/agent-work/ci/reports/`. CI retains diagnostics and successful builds
 for seven days.
+
+## Publishing a browser release
+
+Push a version tag such as `v1.2.0` or `v1.2.0-rc.1` to run
+[Release](../.github/workflows/release.yml). It runs CI on the tag and
+packages the verified browser files and notices listed by the offline build.
+Only the publishing job can write to GitHub Releases. It creates the release
+with generated notes, marks prerelease tags accordingly, and downloads and
+verifies both assets. It preserves existing notes and refuses to overwrite
+different files.
+
+When the release workflow changes on `main`, it checks the most recent
+published stable release for missing downloads and fills any gaps.
+For any other release, run **Release → Run workflow** from `main` with the
+existing tag. Both paths test the tagged source and leave the tag unchanged.
+
+Download both files to the same directory. For example, verify version 1.2.0
+with `sha256sum -c rebraid-v1.2.0-browser.zip.sha256` before extracting it.
+Serve the extracted directory over HTTPS as described in the [README](../README.md).
 
 ## Browser and manual acceptance
 

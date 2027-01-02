@@ -85,7 +85,10 @@
 !/.github/
 !/.github/workflows/
 !/.github/workflows/ci.yml
+!/.github/workflows/release.yml
 !/.github/dependabot.yml
 !/tools/ci/
 !/tools/ci/browser.sh
 !/tools/ci/browser_test.sh
+!/tools/ci/release.sh
+!/tools/ci/release_test.sh

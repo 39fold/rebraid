@@ -6,12 +6,20 @@ on:
     branches: [main]
   merge_group:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        required: true
+    outputs:
+      commit:
+        value: ${{ jobs.verify.outputs.commit }}
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ inputs.release_tag || github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -21,6 +29,8 @@ defaults:
 jobs:
   verify:
     name: Verify
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -34,7 +44,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
           persist-credentials: false
+
+      - name: Record verified revision
+        id: source
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Prepare confined workspace
         run: mkdir -p "$TMPDIR" "$CI_WORK/reports" "$CI_WORK/odin"
@@ -42,9 +57,9 @@ jobs:
       - name: Check whitespace and automation scripts
         run: |
           git diff --check HEAD^ HEAD
-          for script in tools/ci/browser.sh tools/ci/browser_test.sh; do bash -n "$script"; done
-          shellcheck tools/ci/browser.sh tools/ci/browser_test.sh
-          bash tools/ci/browser_test.sh
+          for script in tools/ci/*.sh; do bash -n "$script"; done
+          shellcheck tools/ci/*.sh
+          for script in tools/ci/*_test.sh; do bash "$script"; done
 
       # Official dev-2026-12 release, source revision
       # 709b1cf510c95f4890976aae2f57e06e2efde230. Never follow a nightly/latest URL.
@@ -107,7 +122,7 @@ jobs:
       - name: Retain verified browser build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rebraid-browser-${{ github.sha }}
+          name: rebraid-browser-${{ steps.source.outputs.commit }}
           path: dist/browser/
           if-no-files-found: error
           retention-days: 7
