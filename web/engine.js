@@ -66,7 +66,7 @@ export async function createEngine(wasm, runtime = globalThis.odin) {
     }
     return response;
   };
-  const load = (files, revision = 0) => {
+  const loadFiles = (files, revision) => {
     if (!Number.isSafeInteger(revision) || revision < 0) throw Error("Invalid saved library revision");
     if (!(files instanceof Map) || files.size > 10000) throw Error("The backup contains too many files");
     api.library_reset(revision);
@@ -79,11 +79,18 @@ export async function createEngine(wasm, runtime = globalThis.odin) {
       input.set(name); input.set(content, name.length); writeInput(input);
       if (api.library_file(name.length, content.length) !== 1) throw Error("The backup contains an unsafe, repeated or unsupported file");
     }
+  };
+  const load = (files, revision = 0) => {
+    loadFiles(files, revision);
     if (files.size) return command({ op: "status" }).result;
   };
-  const exportArchive = () => {
-    const pointer = api.archive_export(), size = api.response_size();
-    if (!size) throw Error("The complete backup could not be prepared");
+  const loadSnapshot = (snapshot, revision = snapshot.revision) => {
+    loadFiles(snapshot.files, revision);
+    if (snapshot.files.size) return command({ op: "sqlite-status", pageRevisions: snapshot.pageRevisions }).result;
+  };
+  const exportArchive = (wikiOnly = false) => {
+    const pointer = api.archive_export(wikiOnly ? 1 : 0), size = api.response_size();
+    if (!size) throw Error(wikiOnly ? "No Markdown was exported. Publish a Wiki page first." : "The complete backup could not be prepared");
     return new Uint8Array(api.memory.buffer, pointer, size).slice();
   };
   const importArchive = (bytes, revision = 0) => {
@@ -100,5 +107,5 @@ export async function createEngine(wasm, runtime = globalThis.odin) {
     for (const path of paths) result.set(path, toBase64(readFile(path)));
     return result;
   };
-  return { command, load, exportArchive, importArchive, files, memoryBytes: () => api.memory.buffer.byteLength };
+  return { command, load, loadSnapshot, exportArchive, importArchive, files, memoryBytes: () => api.memory.buffer.byteLength };
 }

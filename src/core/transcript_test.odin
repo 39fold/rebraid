@@ -3,6 +3,7 @@ package browser_core
 
 import portable "../portable"
 import model "../model"
+import "core:archive/tar"
 import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
@@ -216,6 +217,8 @@ caption_passage_mapping_survives_review_publication_and_rejects_split_surrogates
 
 	); approval["reviewId"], approval["version"], approval["confirmation"] = review["id"], selected["version"], "APPLY 1 CHANGES"
 	approval["reviewHash"] = selected["reviewHash"]
+	_, unpublished_error := export_archive(&state, true)
+	testing.expect(t, unpublished_error != "")
 	transcript_test_apply(t, &state, "approve", approval)
 	loaded, load_error := view(&state)
 	testing.expect(
@@ -224,6 +227,14 @@ caption_passage_mapping_survives_review_publication_and_rejects_split_surrogates
 		len(loaded.pages) == 1 &&
 		loaded.pages[0].node.citations[0].quote == "Alpha 😀.\n\nAlpha 😀.",
 	)
+	check_markdown_export(t, &state, loaded.pages[0].node.id)
+	index := obj()
+	index["op"], index["itemId"], index["revision"] = "embedding-input", loaded.pages[0].node.id, loaded.pages[0].node.hash
+	indexed, _ := object(run(&state, encode(index)))
+	testing.expect(t, text(indexed["result"].(json.Array)[0]) == "Caption knowledge\n\nAlpha 😀.\n\nAlpha 😀.")
+	index["revision"] = "stale"
+	stale, _ := object(run(&state, encode(index)))
+	testing.expect(t, !stale["ok"].(bool))
 	summaries := transcript_summaries(loaded.sources[0].metadata)
 	query := obj(
 
@@ -240,6 +251,27 @@ caption_passage_mapping_survives_review_publication_and_rejects_split_surrogates
 	)
 	query["start"], query["end"] = f64(7), f64(8)
 	testing.expect(t, !transcript_page(&state, query)["ok"].(bool))
+}
+
+check_markdown_export :: proc(t: ^testing.T, state: ^State, id: string) {
+	data, error := export_archive(state, true)
+	testing.expect(t, error == "")
+	reader: tar.Reader
+	testing.expect(t, tar.open_from_bytes(&reader, transmute([]u8)data) == nil)
+	defer tar.close(&reader)
+	iterator := tar.iterator_create(&reader)
+	defer tar.iterator_destroy(&iterator)
+	count := 0
+	for entry in tar.iterate(&iterator) {
+		count += 1
+		testing.expect(t, entry.path == join("Wiki/Caption-knowledge-", id, ".md"))
+		raw := make([dynamic]u8)
+		testing.expect(t, tar.extract_current(&iterator, &raw) == nil)
+		testing.expect(t, string(raw[:]) == state.files[note_path(id)])
+	}
+	_, read_error := tar.iterator_error(&iterator)
+	testing.expect(t, count == 1 && read_error == nil)
+	testing.expect(t, markdown_name("../😀/", id) == join("Wiki/Page-", id, ".md"))
 }
 
 @(test)

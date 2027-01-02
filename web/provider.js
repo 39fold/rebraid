@@ -29,6 +29,7 @@ export async function request(base, path, body, signal, timeout = 15000, fetcher
       "/api/tags": "listing installed models",
       "/api/show": "checking the selected model",
       "/api/chat": "waiting for the model's reply",
+      "/api/embed": "creating Wiki embeddings",
     }[path] ?? "waiting for Ollama";
     throw Object.assign(Error(`Timed out after ${timeout / 1000} seconds while ${action}. Check that Ollama is reachable and has finished other work before trying again.`), { code: "TIMEOUT" });
   }
@@ -93,9 +94,8 @@ export async function models(base, signal, fetcher, timeout = 15000) {
     seen.add(item.name); return !remote(item) && !/(?:cloud|remote)(?:$|[-:])/i.test(item.name);
   }).map(({ name, digest }) => ({ name, digest }));
 }
-export async function check(profile, signal, fetcher, timeout = 15000) {
-  const base = endpoint(profile?.endpoint), context = profile.context ?? 8192;
-  if (!Number.isInteger(context) || context < 4096 || context > 32768 || typeof profile.model !== "string") throw Error("Choose an installed model and a context of 4096–32768");
+async function inspectModel(profile, signal, fetcher, timeout) {
+  const base = endpoint(profile?.endpoint);
   const version = await request(base, "/api/version", undefined, signal, timeout, fetcher);
   const parts = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/.exec(version.version);
   if (!parts || !(+parts[1] > 0 || +parts[2] > 12 || +parts[2] === 12 && +parts[3] >= 6)) throw Error("Use stable Ollama 0.12.6 or newer to prevent silent context truncation");
@@ -103,8 +103,56 @@ export async function check(profile, signal, fetcher, timeout = 15000) {
   if (!installed || profile.modelDigest && installed.digest !== profile.modelDigest) throw Error("This model is missing or changed. Check your assistant selection again.");
   const info = await request(base, "/api/show", { model: profile.model }, signal, timeout, fetcher);
   const capacity = info.model_info?.[info.model_info?.["general.architecture"] + ".context_length"];
+  return { base, installed, info, capacity };
+}
+export async function check(profile, signal, fetcher, timeout = 15000) {
+  const context = profile?.context ?? 8192;
+  if (!Number.isInteger(context) || context < 4096 || context > 32768 || typeof profile?.model !== "string") throw Error("Choose an installed model and a context of 4096–32768");
+  const { base, installed, info, capacity } = await inspectModel(profile, signal, fetcher, timeout);
   if (!Array.isArray(info.capabilities) || !info.capabilities.includes("completion") || !Number.isSafeInteger(capacity) || capacity < context) throw Error("This model does not advertise enough context for the selected request size");
   return { endpoint: base, model: profile.model, modelDigest: installed.digest, context, inputBudget: context - Math.min(4096, Math.floor(context / 3)) - 1024 };
+}
+
+export async function checkEmbedding(profile, signal, fetcher) {
+  if (!/^[a-f0-9]{64}$/.test(profile?.modelDigest)) throw Error("Find installed models and choose a local embedding model.");
+  const { base, installed, info, capacity } = await inspectModel(profile, signal, fetcher, 30000);
+  const dimensions = info.model_info?.[info.model_info?.["general.architecture"] + ".embedding_length"];
+  if (!Array.isArray(info.capabilities) || !info.capabilities.includes("embedding") ||
+      !Number.isSafeInteger(capacity) || capacity < 1 ||
+      !Number.isSafeInteger(dimensions) || dimensions < 1 || dimensions > 4096)
+    throw Error("Choose a local embedding model with a known context and up to 4,096 dimensions.");
+  return { endpoint: base, model: installed.name, modelDigest: installed.digest, dimensions };
+}
+
+// An entire page is accepted together. Vectors are packed in passage order as
+// little-endian floats, independent of the architecture running this browser.
+export async function embedPage(profile, texts, signal, guard, fetcher) {
+  if (!texts.length || texts.length > 16) throw Error("This Wiki page exceeds the embedding limit.");
+  const { endpoint, model, dimensions, modelDigest } = profile;
+  const vectors = new Uint8Array(texts.length * dimensions * 4);
+  const view = new DataView(vectors.buffer);
+  const verifyModel = async () => {
+    const installed = await models(endpoint, signal, fetcher, 30000);
+    if (!installed.some(item => item.name === model && item.digest === modelDigest))
+      throw Error("The embedding model changed. Find installed models and choose it again.");
+  };
+  await verifyModel();
+  for (let offset = 0; offset < texts.length; offset += 4) {
+    const input = texts.slice(offset, offset + 4);
+    await guard();
+    const result = await request(endpoint, "/api/embed", { model, input, truncate: false }, signal, 120000, fetcher);
+    if (result.model !== model || !Array.isArray(result.embeddings) || result.embeddings.length !== input.length)
+      throw Error("Ollama returned an incomplete set of embeddings.");
+    for (const [i, vector] of result.embeddings.entries()) {
+      if (!Array.isArray(vector) || vector.length !== dimensions ||
+          !vector.every(n => Number.isFinite(n) && Number.isFinite(Math.fround(n))) ||
+          !vector.some(n => Math.fround(n) !== 0))
+        throw Error("Ollama returned an invalid embedding vector.");
+      vector.forEach((n, j) => view.setFloat32(((offset + i) * dimensions + j) * 4, n, true));
+    }
+    await verifyModel();
+  }
+  return { vectors, chunks: texts.length };
 }
 // Claim IDs are global to this compilation. Later batches can have gaps and
 // need not contain zero. Constrain both attempts to the IDs Odin supplied.

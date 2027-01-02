@@ -9,7 +9,9 @@ try { worker = new Worker("./worker.js", { type: "module" }); } catch { workerFa
 let sequence = 0, generation = 0, libraryGeneration = 0, selected = null, catalog, page = 0, dialogDirty = false, reviewDirty = false, timer, dialogOrigin, dialogEpoch = 0, dialogBusy = false, questionDraft = "", modelBusy = false;
 let interactionGeneration = 0, dialogCleanup, sourceDraftMessage, viewCleanup;
 let modelTaskView = null, modelSourceView = null;
-for (const event of ["pointerdown", "keydown", "wheel", "touchmove"]) document.addEventListener(event, () => { interactionGeneration++; }, { capture: true, passive: true });
+// A direct activation (including assistive technology) can arrive without
+// pointerdown or keydown while the initial catalogue is still loading.
+for (const event of ["pointerdown", "keydown", "click", "wheel", "touchmove"]) document.addEventListener(event, () => { interactionGeneration++; }, { capture: true, passive: true });
 const operation = (op, args = {}) => ({ op, id: crypto.randomUUID(), now: new Date().toISOString(), vaultId: catalog?.id, ...args });
 const requests = createRequests(worker, {
   onUncertain: updateRecoveries,
@@ -936,10 +938,119 @@ function showAnswer(answer) {
   for (const citation of answer.citations) { const card = el("div", null, { class: "card" }); card.append(link("page", citation.pageId, citation.pageTitle), el("blockquote", citation.quote)); for (const proof of citation.sourceCitations) card.append(evidenceLink(proof)); main.append(card); }
   const toolbar = el("div", null, { class: "toolbar" }); toolbar.append(button("Save finding", node => action(node, () => rpc(operation("save-finding", { taskId: answer.taskId })), result => { node.replaceWith(link("answer", result.id, "Open saved finding")); refresh().catch(fail); say("Finding saved in your library"); }), true), button("Create Wiki brief", () => openDialog("Create a Wiki brief", container => { const title = field(container, "Brief title", "text", answer.question.slice(0, 120), { maxlength: "120" }); container.append(button("Create proposal", node => action(node, () => rpc(operation("brief", { taskId: answer.taskId, title: title.value })), result => { dialogDirty = false; dialog.close(); location.hash = `#review/${result.id}`; refresh().catch(fail); }), true)); }))); main.append(toolbar); main.focus();
 }
-async function downloadBackup() { const { data } = await rpc({ op: "backup", vaultId: catalog.id }); const url = URL.createObjectURL(new Blob([data], { type: "application/x-tar" })), a = el("a", null, { href: url, download: `rebraid-${new Date().toISOString().slice(0, 10)}.tar` }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); say("Backup prepared. Keep the downloaded file somewhere safe."); }
+async function downloadBackup(op = "export-sqlite") {
+  const { data } = await rpc({ op, vaultId: catalog?.id });
+  const wikiOnly = op === "export-markdown";
+  const sqlite = op === "export-sqlite";
+  const url = URL.createObjectURL(new Blob([data], { type: sqlite ? "application/vnd.sqlite3" : "application/x-tar" }));
+  const prefix = wikiOnly ? "rebraid-wiki" : "rebraid";
+  const a = el("a", null, { href: url, download: `${prefix}-${new Date().toISOString().slice(0, 10)}.${sqlite ? "sqlite3" : "tar"}` });
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  say(wikiOnly ? "Extract the downloaded archive to read your Markdown files." : "Backup prepared. Keep the downloaded file somewhere safe.");
+}
+function storageSettings(container) {
+  container.append(el("h3", "Your library"), el("p", "Your SQLite library lives in this browser. Clearing site data deletes it. Keep a recent backup outside the browser."));
+  const status = el("p", "", { role: "status", class: "muted" });
+  const request = button("Request persistent storage", async node => {
+    await action(node, async () => {
+      const granted = await navigator.storage.persist();
+      node.hidden = granted;
+      status.textContent = granted ? "Persistent storage granted." : "The browser declined. Keep regular backups.";
+    });
+  });
+  request.hidden = true;
+  container.append(status, request);
+  if (navigator.storage?.persisted && navigator.storage.persist) {
+    navigator.storage.persisted().then(granted => {
+      request.hidden = granted;
+      status.textContent = granted ? "Persistent storage granted." : "Request protection from automatic deletion when storage runs low.";
+    }).catch(() => { status.textContent = "The browser could not confirm storage protection."; });
+  } else status.textContent = "This browser cannot request storage protection.";
+  container.append(el("p", "Backups include sources, published pages, drafts and history. Settings stay private and embeddings can be rebuilt."),
+    button("Download SQLite backup", node => action(node, downloadBackup)),
+    button("Download tar backup", node => action(node, () => downloadBackup("backup"))));
+}
+function embeddingSettings(container, initial, assistant) {
+  const vaultId = catalog.id;
+  const section = el("details"), summary = el("summary");
+  const status = el("p", "", { role: "status", id: `index-status-${++sequence}` });
+  const list = el("details"), pending = el("ul");
+  list.append(el("summary", "Pages awaiting an update"), pending);
+  section.append(summary, el("p", "Update embeddings to send published page titles and text to a local Ollama embedding model. Switching models rebuilds the index. Saving pages works offline."), status, list);
+  const address = field(section, "Embedding server", "url", initial.profile?.endpoint ?? assistant?.endpoint ?? "http://127.0.0.1:11434");
+  const model = field(section, "Embedding model", "select");
+  const message = el("p", "", { id: `embedding-model-${++sequence}`, role: "status", class: "muted" });
+  model.setAttribute("aria-describedby", message.id);
+  const choices = createModelChoices(initial.profile, "Choose a model that supports embeddings.");
+  let state = initial;
+  function showStatus(next) {
+    state = next;
+    const count = state.total - state.pending.length;
+    summary.textContent = `Wiki embeddings · ${count} of ${state.total} pages indexed`;
+    status.textContent = state.total ? (state.profile ? `Saved with ${state.profile.model}. ` : "") +
+      (state.pending.length ? "Run an update to index pending pages." : "All published pages are indexed.") : "Publish a Wiki page to start indexing.";
+    pending.replaceChildren(...state.pending.map(page => el("li", page.title)));
+    list.hidden = !state.pending.length;
+  }
+  function refreshChoices() {
+    model.replaceChildren(el("option", "Choose an embedding model", { value: "" }));
+    for (const item of choices.state.items) model.append(el("option", item.name, { value: item.name }));
+    model.value = choices.state.selected;
+    model.disabled = !choices.available();
+    update.disabled = !state.total || !choices.canSave();
+    message.textContent = choices.state.message;
+  }
+  const find = button("Find embedding models", async node => {
+    await action(node, async () => {
+      const result = choices.refresh(address.value, endpoint => rpc({ op: "models", endpoint }));
+      message.textContent = choices.state.message;
+      await result;
+    });
+    refreshChoices();
+  });
+  const stop = button("Stop updating", node => {
+    node.disabled = true;
+    worker.postMessage({ command: { op: "cancel" } });
+  });
+  stop.hidden = true;
+  const update = button("Update embeddings", async node => {
+    if (modelBusy) { $("dialog-error").textContent = "Finish or cancel your assistant task first."; return; }
+    const item = choices.state.items.find(option => option.name === model.value);
+    const profile = { endpoint: address.value, model: model.value, modelDigest: item?.digest };
+    await action(node, async () => {
+      $("dialog-error").textContent = "";
+      stop.hidden = stop.disabled = false;
+      stop.focus();
+      status.textContent = "Checking the embedding model…";
+      try {
+        const result = await rpc({ op: "update-embeddings", vaultId, generation: state.generation, profile },
+          ({ completed, total }) => { status.textContent = `Embedding page ${completed + 1} of ${total}…`; });
+        showStatus(result);
+      } catch (error) {
+        try { showStatus(await rpc({ op: "embedding-status", vaultId })); }
+        catch { status.textContent = "Reopen Settings to check the saved index."; }
+        throw error;
+      } finally { stop.hidden = true; }
+    });
+    refreshChoices();
+    if (document.activeElement === document.body || document.activeElement === stop) node.focus();
+  });
+  model.addEventListener("change", () => { choices.select(model.value); update.disabled = !state.total || !choices.canSave(); });
+  address.addEventListener("input", () => { choices.changeAddress(address.value); refreshChoices(); });
+  section.addEventListener("input", event => event.stopPropagation());
+  const actions = el("div", null, { class: "toolbar" });
+  actions.append(find, update, stop);
+  section.append(message, actions);
+  showStatus(initial);
+  refreshChoices();
+  container.append(section);
+}
+
 async function settings(resume) {
   if (!navigateSafe()) return;
-  let profile; try { profile = await rpc({ op: "settings" }); } catch (error) { fail(error); return; }
+  let profile, index;
+  try { [profile, index] = await Promise.all([rpc({ op: "settings" }), rpc({ op: "embedding-status", vaultId: catalog.id }).catch(() => null)]); }
+  catch (error) { fail(error); return; }
   openDialog("Settings", container => {
     container.append(el("h3", "Assistant"), el("p", "Use a locally installed Ollama model. Source text is sent only when you ask a question or prepare Wiki pages. No model is downloaded by Rebraid."));
     const base = field(container, "Local Ollama address", "url", profile?.endpoint ?? "http://127.0.0.1:11434"), model = field(container, "Installed model", "select");
@@ -970,11 +1081,11 @@ async function settings(resume) {
     model.append(el("option", profile ? "Choose an installed model" : "Find installed models first", { value: "" }));
     if (profile) model.append(el("option", profile.model, { value: profile.model }));
     model.value = choices.state.selected; model.disabled = !choices.available(); save.disabled = !choices.canSave();
-    container.append(el("h3", "Your library"), el("p", "Your library is saved in this browser. You can download a backup anytime. Browser data may be cleared; keep regular backups."), button("Download backup", node => action(node, downloadBackup)));
-    const file = field(container, "Restore a Rebraid portable backup", "file", "", { accept: ".tar,.gz,.tgz,application/x-tar,application/gzip" });
+    storageSettings(container);
+    const file = field(container, "Restore a Rebraid portable backup", "file", "", { accept: ".sqlite3,.tar,.gz,.tgz,application/vnd.sqlite3,application/x-tar,application/gzip" });
     container.append(button("Inspect backup", node => action(node, async () => {
       const source = file.files[0], vaultId = catalog.id;
-      if (!source || source.size > 140 * 2 ** 20) throw Error("Choose a backup of up to 140 MiB");
+      if (!source || source.size > 192 * 2 ** 20) throw Error("Choose a SQLite backup up to 192 MiB or a tar backup up to 140 MiB.");
       const result = await rpc({ op: "inspect-backup", vaultId, data: await source.arrayBuffer() });
       return { ...result, vaultId };
     }, result => {
@@ -999,7 +1110,11 @@ async function settings(resume) {
       if (opened) dialogCleanup = discard;
       else discard();
     })));
-    container.append(button("Publication history", () => { dialogDirty = false; dialog.close(); showHistory().catch(fail); }));
+    container.append(el("h3", "Published Wiki"), el("p", "Download one Markdown file per published page, including quoted evidence. This archive cannot restore your library."),
+      button("Export Wiki as Markdown", node => action(node, () => downloadBackup("export-markdown"))),
+      button("Publication history", () => { dialogDirty = false; dialog.close(); showHistory().catch(fail); }));
+    if (index) embeddingSettings(container, index, profile);
+    else container.append(el("p", "Reload the saved library to check Wiki embeddings."));
   });
 }
 async function showHistory() { if (!navigateSafe()) return; const items = await rpc({ op: "history" }); viewCleanup?.(); viewCleanup = null; generation++; heading("Saved operations", "Publication history", "Undo checks the exact saved operation and refuses if later edits conflict."); for (const item of items.sort((a, b) => b.createdAt.localeCompare(a.createdAt))) { const card = el("div", null, { class: "card" }); card.append(el("p", `${item.kind} · ${new Date(item.createdAt).toLocaleString()}`), el("a", "Open proposal", { href: `#review/${item.reviewId}` })); if (item.kind !== "undo") card.append(button("Undo operation", () => confirmation("Undo operation", "Restore the page state from before this operation, if no later edits conflict.", "UNDO 1 OPERATION", async confirmation => { await rpc(operation("undo", { operationId: item.id, confirmation })); await refresh(); await showHistory(); }))); main.append(card); } if (!items.length) main.append(el("p", "No Wiki changes have been published yet.")); }
@@ -1021,4 +1136,9 @@ try {
     navigator.serviceWorker.register(preview ? "/sw.js" : "./sw.js").catch(() => say("Offline app caching is unavailable. Your saved library remains in browser storage."));
   }
 }
-catch (error) { main.dataset.startup = "failed"; main.setAttribute("aria-busy", "false"); if ($("startup")) $("startup").replaceChildren(document.createTextNode(error.message)); else main.append(el("p", error.message, { role: "alert" })); main.append(button("Try opening again", () => location.reload())); }
+catch (error) {
+  main.dataset.startup = "failed"; main.setAttribute("aria-busy", "false");
+  if ($("startup")) $("startup").replaceChildren(document.createTextNode(error.message));
+  else main.append(el("p", error.message, { role: "alert" }));
+  main.append(button("Try opening again", () => location.reload()));
+}

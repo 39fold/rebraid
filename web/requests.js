@@ -1,5 +1,5 @@
 /** Message lifetimes, including uncertain saves, independent of DOM rendering. */
-export function createRequests(worker, { onUncertain, onFailure, schedule = setTimeout, unschedule = clearTimeout, timeout = command => ["ask", "compile"].includes(command.op) ? 11 * 60 * 1000 : 90000 } = {}) {
+export function createRequests(worker, { onUncertain, onFailure, schedule = setTimeout, unschedule = clearTimeout, timeout = command => ["ask", "compile", "update-embeddings"].includes(command.op) ? 11 * 60 * 1000 : 90000 } = {}) {
   const pending = new Map(), paused = new Map(); let sequence = 0, failure = null, writeBlock = null;
   const terminal = error => {
     if (failure) return;
@@ -12,7 +12,7 @@ export function createRequests(worker, { onUncertain, onFailure, schedule = setT
   const send = (command, progress) => {
     if (failure) return Promise.reject(failure);
     if (!worker) return Promise.reject(Error("The library worker is unavailable"));
-    if ((paused.size || writeBlock) && (command.id || ["compile", "restore", "brief", "save-finding"].includes(command.op)))
+    if ((paused.size || writeBlock) && (command.id || ["compile", "restore", "brief", "save-finding", "update-embeddings"].includes(command.op)))
       return Promise.reject(writeBlock ?? Error("Check the previous save before starting another change"));
     const requestId = ++sequence;
     return new Promise((resolve, reject) => {

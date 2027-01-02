@@ -53,6 +53,7 @@ preview_accepts_only_bounded_same_origin_static_requests :: proc(t: ^testing.T) 
 		405,
 	)
 	testing.expect(t, media_type("rebraid.wasm") == "application/wasm")
+	testing.expect(t, media_type("sqlite3.mjs") == "text/javascript; charset=utf-8")
 }
 
 @(test)

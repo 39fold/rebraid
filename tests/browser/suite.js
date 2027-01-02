@@ -1,7 +1,8 @@
 import { createEngine, toBase64, fromBase64 } from "../engine.js";
-import { endpoint, check, generate } from "../provider.js";
+import { endpoint, check, generate, embedPage } from "../provider.js";
 import { createRequests, createSearch } from "../requests.js";
-import { DB_NAME, openStore } from "../storage.js";
+import { DB_NAME } from "../storage.js";
+import { inspectDatabase, isDatabase } from "../database.js";
 import { createDraftSaver } from "../draft-save.js";
 
 function stable(value) {
@@ -452,6 +453,9 @@ assert.throws(() => mutate("approve", { reviewId: review.id, version: saved.vers
 const publication = mutate("approve", { reviewId: review.id, version: saved.version, reviewHash: saved.reviewHash, confirmation: "APPLY 1 CHANGES" });
 assert.equal(query("status").pending, 0);
 const wiki = query("library", { kind: "page" }).items[0]; assert.equal(wiki.title, "Research knowledge");
+const markdown = new TextDecoder().decode(engine.exportArchive(true));
+assert.ok(markdown.includes(`Wiki/Research-knowledge-${wiki.id}.md`) && markdown.includes(quote));
+assert.ok(!markdown.includes("vault.json") && !markdown.includes("reviews/") && !markdown.includes("sources/"));
 const page = query("item", { kind: "page", itemId: wiki.id }); assert.equal(page.citations[0].quote, quote);
 const other = mutate("intake", { title: "Research evidence", fileName: "other.txt", original: toBase64(new TextEncoder().encode("Research connects evidence and knowledge. Useful research matters.")) });
 const compile = command("compile", { sourceHash: other.id, expectedRevision: revision, inputBudget: 24000, responses: [] });
@@ -715,50 +719,213 @@ test("progress and late replies cannot settle a different request", async () => 
   assert.equal(await second, "second"); assert.deepEqual(stages, ["ask"]); assert.equal(f.timers.size, 0);
 });
 
-test("the default Rebraid database retains settings across reopens", async () => {
-  const prefix = crypto.randomUUID() + "-";
-  const factory = { open: (name, version) => {
-    assert.equal(name, "rebraid-browser-v1");
-    return indexedDB.open(prefix + name, version);
-  } };
-  try {
-    const store = await openStore(factory);
-    try { await store.settings("saved"); } finally { store.close(); }
-    const reopened = await openStore(factory);
-    try { assert.equal(await reopened.settings(), "saved"); } finally { reopened.close(); }
-  } finally {
-    await new Promise((resolve, reject) => {
-      const request = indexedDB.deleteDatabase(prefix + DB_NAME);
-      request.onsuccess = resolve;
-      request.onerror = () => reject(request.error);
+test("embedding batches verify the digest, input order, size and finite vector values", async () => {
+  const profile = { endpoint: "http://127.0.0.1:11434", model: "local:embed", modelDigest: "a".repeat(64), dimensions: 2 };
+  const texts = ["One", "Two", "Three", "Four", "Five 😀"];
+  let digest = profile.modelDigest, invalid, swap = false;
+  const sent = [];
+  const fetcher = async (url, options) => {
+    if (url.endsWith("/api/tags")) return Response.json({ models: [{ name: profile.model, size: 1, digest }] });
+    assert.ok(url.endsWith("/api/embed"));
+    const { input, truncate } = JSON.parse(options.body);
+    assert.equal(truncate, false);
+    assert.ok(input.length <= 4);
+    sent.push(...input);
+    if (swap) digest = "b".repeat(64);
+    return Response.json({ model: profile.model, embeddings: input.map(t => invalid ?? [1, texts.indexOf(t)]) });
+  };
+  const run = () => embedPage(profile, texts, new AbortController().signal, () => {}, fetcher);
+  const { vectors, chunks } = await run();
+  assert.deepEqual(sent, texts); assert.equal(chunks, 5);
+  assert.equal(new DataView(vectors.buffer).getFloat32(36, true), 4);
+  for (invalid of [[0,0], [1], [null,1], [1,1e100]]) await assert.rejects(run(), /invalid embedding/);
+  invalid = undefined; swap = true;
+  await assert.rejects(run(), /changed/);
+});
+
+// OPFS sync handles are worker-only. Keep every store in its own worker
+// so concurrent checks exercise the same exclusive handles as separate tabs.
+async function openStore(name = DB_NAME) {
+  const base = new URL("../", import.meta.url).href;
+  const source = `
+    import { openStore } from "${base}storage.js";
+    import { createEngine, toBase64 } from "${base}engine.js";
+    import { sqlite, exportDatabase } from "${base}database.js";
+    globalThis.window = globalThis;
+    const name = ${JSON.stringify(name)};
+    const store = openStore(name);
+    let wasm;
+    async function changeFixture(method) {
+      if (!/^rebraid-(settings|reopen)-[0-9a-f-]{36}$/.test(name)) throw Error("Unsafe fixture");
+      const sql = await sqlite(), pool = await sql.installOpfsSAHPoolVfs({ name, directory: name });
+      await pool.unpauseVfs();
+      try {
+        if (method === "shrinkPool") {
+          await pool.reduceCapacity(2);
+          return pool.getCapacity();
+        }
+        const db = new pool.OpfsSAHPoolDb("/rebraid.sqlite3", "w");
+        try {
+          if (method === "changePage") db.exec("UPDATE pages SET markdown=markdown||'Changed.'||char(10)");
+          else db.exec("INSERT INTO files SELECT 'notes/'||id||'.md',CAST(markdown AS BLOB) FROM pages; DELETE FROM pages;");
+          return sql.capi.sqlite3_js_db_export(db.pointer);
+        } finally { db.close(); }
+      } finally { pool.pauseVfs(); }
+    }
+    self.onmessage = async ({ data: { method, args }, ports: [port] }) => {
+      try {
+        const db = await store;
+        if (["shrinkPool", "changePage", "misplacePage"].includes(method))
+          return port.postMessage({ result: await changeFixture(method) });
+        if (method === "snapshot" || method === "backup") {
+          wasm ??= await import("${base}odin.js").then(() => fetch("${base}rebraid.wasm")).then(r => r.arrayBuffer());
+          const snapshot = await db.snapshot(await createEngine(wasm));
+          if (method === "backup") return port.postMessage({ result: await exportDatabase(snapshot) });
+          const files = new Map(Array.from(snapshot.files, ([path, bytes]) => [path, toBase64(bytes)]));
+          return port.postMessage({ result: { files, revision: snapshot.revision } });
+        }
+        if (method === "commit" && args[2] === "deadline") {
+          let checks = 0;
+          args[2] = () => { if (++checks === 2) throw Error("Synthetic deadline"); };
+        }
+        port.postMessage({ result: await db[method](...args) });
+      } catch (error) { port.postMessage({ error: error.message }); }
+    };`;
+  const blob = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+  const worker = new Worker(blob, { type: "module" });
+  const store = { close() { worker.terminate(); URL.revokeObjectURL(blob); } };
+  for (const method of ["settings","receipt","snapshot","commit","indexStatus","saveVectors","replace",
+      "backup","shrinkPool","changePage","misplacePage"]) {
+    store[method] = (...args) => new Promise((resolve, reject) => {
+      const { port1, port2 } = new MessageChannel();
+      const timer = setTimeout(() => { port1.close(); reject(Error("Storage worker timed out")); }, 30000);
+      port1.onmessage = ({ data }) => {
+        clearTimeout(timer); port1.close();
+        if (data.error) reject(Error(data.error)); else resolve(data.result);
+      };
+      worker.postMessage({ method, args }, [port2]);
     });
+  }
+  return store;
+}
+async function removeFixture(name) {
+  assert.ok(/^rebraid-(settings|reopen|synthetic|restore|ask-synthetic)-[0-9a-f-]{36}$/.test(name));
+  const root = await navigator.storage.getDirectory();
+  try { await root.removeEntry(name, { recursive: true }); }
+  catch (error) { if (error.name !== "NotFoundError") throw error; }
+}
+
+test("SQLite recovers a one-handle pool and retains private settings across worker restarts", async () => {
+  const name = "rebraid-settings-" + crypto.randomUUID();
+  try {
+    const store = await openStore(name);
+    try {
+      await store.settings("saved");
+      assert.equal(await store.shrinkPool(), 1);
+    } finally { store.close(); }
+    const reopened = await openStore(name);
+    try {
+      assert.equal(await reopened.settings(), "saved");
+      await reopened.settings("journal works");
+    } finally { reopened.close(); }
+    const again = await openStore(name);
+    try { assert.equal(await again.settings(), "journal works"); } finally { again.close(); }
+  } finally { await removeFixture(name); }
+});
+
+test("fresh SQLite preserves original bytes, survives reopen and invalidates obsolete embeddings", async () => {
+  const name = "rebraid-reopen-" + crypto.randomUUID();
+  const plans = [];
+  const wasm = await wasmReady(), engine = await createEngine(wasm), vaultId = crypto.randomUUID();
+  const command = (op, fields) => ({ op, id: crypto.randomUUID(), vaultId, now: "2026-12-20T12:00:00Z", ...fields });
+  function mutate(op, fields) {
+    const plan = engine.command(command(op, fields));
+    plans.push(plan);
+    engine.command({ op: "commit", id: plan.id, revision: plan.baseRevision + 1 });
+    return plan.result;
+  }
+  mutate("init");
+  const quote = "Exact evidence 😀.";
+  const source = mutate("intake", { fileName: "sample.txt", title: "Source", original: toBase64(new TextEncoder().encode(quote)) });
+  const review = mutate("excerpt", { title: "Example", sourceHash: source.id, start: 0, end: quote.length });
+  const draft = mutate("draft", { reviewId: review.id, version: 1, reviewHash: review.reviewHash, draft: [{ decision: "include", body: quote }] });
+  const publication = mutate("approve", { reviewId: review.id, version: draft.version, reviewHash: draft.reviewHash, confirmation: "APPLY 1 CHANGES" });
+  const files = engine.files(), revision = engine.command({ op: "status" }).result.revision;
+  let store = await openStore(name);
+  try {
+    assert.deepEqual(await store.snapshot(), { files: new Map(), revision: 0 });
+    await store.settings("private");
+    for (const plan of plans) await store.commit(plan, "old");
+    store.close(); store = await openStore(name);
+    assert.deepEqual(await store.snapshot(), { files, revision });
+    assert.deepEqual(await store.receipt(plans.at(-1).id), { fingerprint: "old", revision, result: publication });
+    assert.equal(await store.settings(), "private");
+    const initial = await store.indexStatus(revision), page = initial.pages[0];
+    const profile = { endpoint: "http://127.0.0.1:11434", model: "synthetic", modelDigest: "a".repeat(64), dimensions: 2 };
+    const row = { ...page, vectors: new Uint8Array(new Float32Array([1,0]).buffer), chunks: 1 };
+    const generation = await store.saveVectors(revision, initial.generation, profile, row);
+    await assert.rejects(store.saveVectors(revision, initial.generation, profile, row), /changed/);
+    store.close(); store = await openStore(name);
+    assert.equal((await store.indexStatus(revision)).pages[0].indexed, 1);
+    const backup = await store.backup();
+    const preview = await createEngine(wasm);
+    const inspect = data => inspectDatabase(data, preview, revision + 1);
+    assert.ok(isDatabase(backup));
+    assert.equal((await inspect(backup)).id, vaultId);
+    assert.deepEqual(preview.files(), files);
+    const damaged = backup.slice();
+    damaged[68] ^= 1; // application_id
+    await assert.rejects(inspect(damaged), /SQLite backup/);
+    await assert.rejects(inspect(backup.slice(0, -512)), /SQLite backup/);
+    assert.deepEqual(await store.snapshot(), { files, revision });
+    const undo = engine.command(command("undo", { operationId: publication.operationId, confirmation: "UNDO 1 OPERATION" }));
+    await store.commit(undo, "undo");
+    assert.equal((await store.indexStatus(revision + 1)).pages.length, 0);
+    await assert.rejects(store.saveVectors(revision, generation, profile, row), /changed/);
+    await store.replace(files, revision + 1);
+    const restored = await store.indexStatus(revision + 2);
+    assert.equal(restored.pages[0].indexed, 0);
+    assert.equal(restored.profile, null);
+    assert.deepEqual((await store.snapshot()).files, files);
+    assert.equal(await store.settings(), "private");
+    for (const method of ["changePage", "misplacePage"]) {
+      const invalid = await store[method]();
+      await assert.rejects(inspect(invalid), /SQLite backup/);
+      await assert.rejects(store.snapshot(), /SQLite revisions/);
+      await assert.rejects(store.backup(), /SQLite revisions/);
+    }
+    assert.equal((await inspect(backup)).id, vaultId);
+    assert.deepEqual(preview.files(), files);
+  } finally {
+    store.close();
+    await removeFixture(name);
   }
 });
 
-test("real IndexedDB commits are atomic, revision-checked and receipt-idempotent", async () => {
+test("real SQLite commits are atomic, revision-checked and receipt-idempotent", async () => {
   const name = "rebraid-synthetic-"+crypto.randomUUID();
-  const first = await openStore(indexedDB,name), second = await openStore(indexedDB,name);
+  const first = await openStore(name), second = await openStore(name);
   try {
-    const plan = {id:crypto.randomUUID(),baseRevision:0,writes:[{path:"synthetic",before:null,after:"dGVzdA=="}],result:{saved:true}};
+    const engine = await createEngine(await wasmReady());
+    const plan = engine.command({ op: "init", id: crypto.randomUUID(), vaultId: crypto.randomUUID(), now: "2026-12-20T12:00:00Z" });
+    const path = "legacy/synthetic";
+    plan.writes.push({path,before:null,after:"dGVzdA=="});
     await first.commit(plan,"same");
     assert.equal((await second.commit(plan,"same")).replayed,true);
     await assert.rejects(second.commit({...plan,id:crypto.randomUUID()},"different"),/Another tab/);
     const snapshot = await first.snapshot();
-    assert.equal(snapshot.revision,1);assert.equal(snapshot.files.get("synthetic"),"dGVzdA==");
-    await assert.rejects(second.commit({...plan,id:crypto.randomUUID(),baseRevision:1,writes:[{path:"synthetic",before:"wrong",after:"other"}]},"conflict"),/changed/);
+    assert.equal(snapshot.revision,1);assert.equal(snapshot.files.get(path),"dGVzdA==");
+    await assert.rejects(second.commit({...plan,id:crypto.randomUUID(),baseRevision:1,writes:[{path,before:"d3Jvbmc=",after:"b3RoZXI="}]},"conflict"),/changed/);
     assert.deepEqual(await first.snapshot(),snapshot);
-    let checks = 0;
     await assert.rejects(first.commit({ ...plan, id: "expired", baseRevision: 1,
-      writes: [{ path: "synthetic", before: "dGVzdA==", after: "bmV3" }] }, "expired", () => {
-      if (++checks === 2) throw Error("Synthetic deadline");
-    }), /deadline/);
+      writes: [{ path, before: "dGVzdA==", after: "bmV3" }] }, "expired", "deadline"), /deadline/);
     assert.deepEqual(await first.snapshot(), snapshot);
     assert.equal(await second.receipt("expired"), undefined);
     // Descending keys make lexicographic eviction delete the newest receipts.
     for (let revision = 1; revision <= 257; revision++) {
       const id = String(1000 - revision);
       await second.commit({ ...plan, baseRevision: revision, id,
-        writes: [{ path: "synthetic", before: "dGVzdA==", after: "dGVzdA==" }] }, id);
+        writes: [{ path, before: "dGVzdA==", after: "dGVzdA==" }] }, id);
     }
     assert.equal(await first.receipt(plan.id), undefined);
     assert.equal(await first.receipt("999"), undefined);
@@ -769,7 +936,7 @@ test("real IndexedDB commits are atomic, revision-checked and receipt-idempotent
     assert.equal(await second.receipt("743"), undefined);
   } finally {
     first.close();second.close();
-    await new Promise((resolve,reject)=>{const request=indexedDB.deleteDatabase(name);request.onsuccess=resolve;request.onerror=()=>reject(request.error);});
+    await removeFixture(name);
   }
 });
 
@@ -828,6 +995,38 @@ test("rendered intake, review, publication, reload and complete isolated-page gr
   await waitFor(()=>app().querySelector("h1")?.textContent==="Connections");
   assert.ok(app().querySelector("details")?.textContent.includes("Rendered knowledge"));
   assert.ok(app().documentElement.scrollWidth<=frame.contentWindow.innerWidth+1,"Horizontal overflow");
+});
+
+test("Settings lists pending Wiki pages and requires a separate embedding selection", async () => {
+  const win = frame.contentWindow, prototype = win.Worker.prototype, original = prototype.postMessage;
+  let selected, discoveries = 0;
+  prototype.postMessage = function(message, ...args) {
+    const { command, requestId } = message;
+    const reply = result => queueMicrotask(() => this.dispatchEvent(new win.MessageEvent("message", { data: { requestId, result } })));
+    if (command.op === "models") { discoveries++; return reply([{ name: "test:embedding", digest: "a".repeat(64) }]); }
+    if (command.op === "update-embeddings") {
+      selected = command.profile;
+      return reply({ total: 1, pending: [], profile: selected, generation: command.generation + 1 });
+    }
+    return original.call(this, message, ...args);
+  };
+  try {
+    click("Settings"); await waitFor(() => labelledField("Embedding model"));
+    const model = labelledField("Embedding model"), section = model.closest("details");
+    section.open = true;
+    const update = [...section.querySelectorAll("button")].find(node => node.textContent === "Update embeddings");
+    assert.ok(update.disabled && model.disabled);
+    assert.ok(section.textContent.includes("Rendered knowledge")); assert.equal(discoveries, 0);
+    click("Find embedding models"); await waitFor(() => !model.disabled);
+    assert.equal(model.value, ""); assert.ok(update.disabled);
+    model.value = "test:embedding"; model.dispatchEvent(new win.Event("change", { bubbles: true }));
+    assert.ok(!update.disabled); update.click();
+    await waitFor(() => section.textContent.includes("1 of 1 pages indexed") && !update.disabled);
+    assert.equal(selected.modelDigest, "a".repeat(64)); assert.equal(labelledField("Installed model").value, "");
+  } finally {
+    prototype.postMessage = original;
+    app().getElementById("close-dialog").click();
+  }
 });
 
 test("pasted YouTube URLs are validated together and only selected videos are imported", async () => {
@@ -1300,7 +1499,7 @@ test("two workers back up durable data and promote the restored preview without 
   const adapted = source.replace('import { openStore } from "./storage.js";', `
     import { openStore as fixtureOpenStore } from "./storage.js";
     async function openStore() {
-      const db = await fixtureOpenStore(indexedDB, ${JSON.stringify(name)});
+      const db = await fixtureOpenStore(${JSON.stringify(name)});
       const replace = db.replace;
       db.replace = async (...args) => {
         const revision = await replace(...args);
@@ -1327,6 +1526,9 @@ test("two workers back up durable data and promote the restored preview without 
     const inspect = data => a({ op: "inspect-backup", vaultId, data });
     const restore = token => a({ op: "restore", vaultId, token, confirmation: "REPLACE THIS LIBRARY" });
     const initial = await backup(), cancelled = await inspect(initial.data);
+    const sqlite = await a({ op: "export-sqlite", vaultId });
+    assert.ok(isDatabase(sqlite.data));
+    await assert.rejects(a({ op: "export-markdown", vaultId }), /Publish a Wiki page/);
     const discard = token => a({ op: "discard-backup", token });
     assert.equal(await discard(cancelled.token), true);
     await assert.rejects(restore(cancelled.token), /Inspect/);
@@ -1344,7 +1546,7 @@ test("two workers back up durable data and promote the restored preview without 
     const cached = () => b({ ...video, op: "youtube-cache" });
     assert.equal((await cached()).id, captured.id);
     await a({ op: "reload" });
-    const current = await restore((await inspect(initial.data)).token);
+    const current = await restore((await inspect(sqlite.data)).token);
     assert.equal(current.id, vaultId);
     assert.equal(current.total, 0);
     await assert.rejects(add(b, vaultId, "From another tab"), /Another tab/);
@@ -1359,6 +1561,8 @@ test("two workers back up durable data and promote the restored preview without 
     assert.deepEqual(await a({ op: "library" }), restored);
     await assert.rejects(restore(preview.token), /Inspect/);
     await assert.rejects(b({ op: "backup", vaultId }), /library changed/);
+    await assert.rejects(b({ op: "export-sqlite", vaultId }), /library changed/);
+    await assert.rejects(b({ op: "export-markdown", vaultId }), /library changed/);
     await assert.rejects(add(b, vaultId, "From another tab"), /Another tab/);
     await assert.rejects(cached(), /Another tab/);
     await assert.rejects(b({ op: "outcome", operationId: crypto.randomUUID() }), /No receipt/);
@@ -1367,17 +1571,17 @@ test("two workers back up durable data and promote the restored preview without 
   } finally {
     for (const worker of workers) worker.terminate();
     URL.revokeObjectURL(url);
-    await new Promise((resolve, reject) => { const request = indexedDB.deleteDatabase(name); request.onsuccess = resolve; request.onerror = () => reject(request.error); });
+    await removeFixture(name);
   }
 });
 
 test("module worker bounds Ask correction, rejects transport and JSON retries, and cancels without saving", async () => {
   // Adapt only the storage name and imports. Exercise the production worker,
-  // provider, Wasm and real IndexedDB with network-denying synthetic transport.
+  // provider, Wasm and real SQLite on OPFS with network-denying synthetic transport.
   const dbName = "rebraid-ask-synthetic-" + crypto.randomUUID();
   const base = new URL("../", import.meta.url).href;
   const source = await (await fetch(new URL("worker.js", base))).text();
-  const adapted = source.replace('import { openStore } from "./storage.js";', `import { openStore as fixtureOpenStore } from "./storage.js";\nconst openStore = () => fixtureOpenStore(indexedDB, ${JSON.stringify(dbName)});`).replaceAll('"./', '"' + base);
+  const adapted = source.replace('import { openStore } from "./storage.js";', `import { openStore as fixtureOpenStore } from "./storage.js";\nconst openStore = () => fixtureOpenStore(${JSON.stringify(dbName)});`).replaceAll('"./', '"' + base);
   const fixture = `
     let mode = "good", calls = 0, prompts = [], expire, releaseReply, preflights = 0;
     const realTimer = globalThis.setTimeout;
@@ -1388,7 +1592,7 @@ test("module worker bounds Ask correction, rejects transport and JSON retries, a
     const assetFetch = globalThis.fetch;
     globalThis.fetch = async (address, options) => {
       const url = new URL(address);
-      if (url.href === ${JSON.stringify(new URL("rebraid.wasm", base).href)}) return assetFetch(address, options);
+      if (${JSON.stringify(["rebraid.wasm", "sqlite3.wasm"].map(name => new URL(name, base).href))}.includes(url.href)) return assetFetch(address, options);
       if (url.origin !== "http://127.0.0.1:11434") throw Error("Synthetic fixture denied network");
       if (mode === "replace-preflight" && url.pathname === "/api/show" && ++preflights === 2) {
         self.postMessage({fixturePaused:true});
@@ -1403,7 +1607,20 @@ test("module worker bounds Ask correction, rejects transport and JSON retries, a
       let value;
       if (url.pathname === "/api/version") value = {version:"0.12.6"};
       else if (url.pathname === "/api/tags") value = {models:[{name:"synthetic:local",digest:"a".repeat(64),size:1}]};
-      else if (url.pathname === "/api/show") value = {capabilities:["completion"],model_info:{"general.architecture":"fixture","fixture.context_length":32768}};
+      else if (url.pathname === "/api/show") value = {capabilities:["completion","embedding"],model_info:{"general.architecture":"fixture","fixture.context_length":32768,"fixture.embedding_length":2}};
+      else if (url.pathname === "/api/embed") {
+        const body = JSON.parse(options.body);
+        if (body.truncate !== false) throw Error("Unexpected truncation");
+        if (mode === "index-timeout" || mode === "resume-index") {
+          calls++;
+          if (mode === "index-timeout" && calls === 8) expire();
+        } else if (!body.input[0].startsWith("Feedback\\n\\nDelayed feedback 😀")) throw Error("Wrong input");
+        if (mode === "late-vector") {
+          self.postMessage({fixturePaused:true});
+          await new Promise(resolve => { releaseReply = resolve; });
+        }
+        value = {model:"synthetic:local",embeddings:mode === "bad-vector" ? [[1]] : [[0.6,0.8]]};
+      }
       else if (url.pathname === "/api/chat") {
         calls++; const request = JSON.parse(options.body); prompts.push(request.messages);
         if (["replace-answer","replace-correction"].includes(mode) && calls === 1) {
@@ -1482,6 +1699,16 @@ test("module worker bounds Ask correction, rejects transport and JSON retries, a
     const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(stats.prompts[1].map(message => message.content).join(""))))].map(byte => byte.toString(16).padStart(2, "0")).join("");
     assert.equal(finding.requestHash, digest, "Worker must retain correction identity for explicit saving");
     const before = await send({ op: "backup", vaultId });
+    const index = await send({ op: "embedding-status", vaultId });
+    assert.equal(index.pending.length, 1);
+    const update = { op: "update-embeddings", vaultId, generation: index.generation,
+      profile: { endpoint: "http://127.0.0.1:11434", model: "synthetic:local", modelDigest: "a".repeat(64) } };
+    await send({ op: "fixture-mode", mode: "bad-vector" });
+    await assert.rejects(send(update), /invalid embedding/);
+    await send({ op: "fixture-mode", mode: "good" });
+    assert.equal((await send(update)).pending.length, 0);
+    await assert.rejects(send(update), /changed/);
+    assert.deepEqual(await send({ op: "backup", vaultId }), before, "The portable archive excludes vectors and model settings");
     for (const mode of ["preflight-timeout", "chat-timeout"]) {
       await send({ op: "fixture-mode", mode });
       await assert.rejects(ask(), /ten-minute limit/);
@@ -1531,13 +1758,47 @@ test("module worker bounds Ask correction, rejects transport and JSON retries, a
         assert.equal((await send({ op: "fixture-stats" })).calls, mode === "replace-preflight" ? 0 : 1);
         await send({ op: "reload" });
       }
+      const restored = await send({ op: "embedding-status", vaultId });
+      assert.equal(restored.pending.length, 1);
+      assert.equal(restored.profile, null);
+      paused = false;
+      await send({ op: "fixture-mode", mode: "late-vector" });
+      const late = assert.rejects(send({ ...update, generation: restored.generation }), /changed/);
+      await waitFor(() => paused, "Synthetic embedding reply");
+      const inspected = await client.send({ op: "inspect-backup", vaultId, data: before.data });
+      await client.send({ op: "restore", vaultId, token: inspected.token, confirmation: "REPLACE THIS LIBRARY" });
+      await send({ op: "fixture-release" });
+      await late;
+      await send({ op: "reload" });
+      assert.equal((await send({ op: "embedding-status", vaultId })).pending.length, 1);
       await send({ op: "fixture-mode", mode: "direct" });
       assert.ok((await ask()).taskId);
+
+      // The deadline can arrive before eight slow pages finish. A second
+      // worker must see the seven completed pages and resume only the last.
+      for (let i = 1; i <= 7; i++) {
+        const review = await mutate("excerpt", { sourceHash: source.id, title: "Feedback " + i, start: 0, end: quote.length });
+        const draft = await mutate("draft", { reviewId: review.id, version: 1, reviewHash: review.reviewHash,
+          draft: [{ decision: "include", body: quote }] });
+        await mutate("approve", { reviewId: review.id, version: draft.version, reviewHash: draft.reviewHash, confirmation: "APPLY 1 CHANGES" });
+      }
+      const start = await send({ op: "embedding-status", vaultId });
+      assert.equal(start.pending.length, 8);
+      await send({ op: "fixture-mode", mode: "index-timeout" });
+      await assert.rejects(send({ ...update, generation: start.generation }), /ten-minute limit/);
+      await client.send({ op: "reload" });
+      const partial = await client.send({ op: "embedding-status", vaultId });
+      assert.equal(partial.total, 8);
+      assert.deepEqual(partial.pending, start.pending.slice(7));
+      await client.send({ op: "fixture-mode", mode: "resume-index" });
+      const complete = await client.send({ ...update, generation: partial.generation });
+      assert.equal(complete.pending.length, 0);
+      assert.equal((await client.send({ op: "fixture-stats" })).calls, 1);
     } finally { peer.terminate(); }
   } finally {
     worker.terminate(); URL.revokeObjectURL(blob);
     for (const request of pending.values()) { clearTimeout(request.timer); request.reject(Error("Fixture stopped")); }
-    await new Promise((resolve,reject) => { const deletion = indexedDB.deleteDatabase(dbName); deletion.onsuccess = resolve; deletion.onerror = () => reject(deletion.error); });
+    await removeFixture(dbName);
   }
 });
 
@@ -2075,19 +2336,11 @@ test("rendered missing receipt releases the original form without resubmission",
 });
 
 async function emptyApplicationDatabase() {
-  return new Promise((resolve,reject)=>{
-    const request=indexedDB.open(DB_NAME);let fresh=false;
-    request.onupgradeneeded=()=>{fresh=true;request.transaction.abort();};
-    request.onerror=event=>{event.preventDefault();if(fresh)resolve(true);else reject(request.error);};
-    request.onsuccess=()=>{
-      const db=request.result,names=[...db.objectStoreNames];
-      if(!names.length){db.close();resolve(true);return;}
-      const transaction=db.transaction(names,"readonly");let count=0;
-      for(const name of names){const reading=transaction.objectStore(name).count();reading.onsuccess=()=>{count+=reading.result;};}
-      transaction.oncomplete=()=>{db.close();resolve(count===0);};
-      transaction.onabort=()=>{db.close();reject(Error("Cannot check the test origin's existing library"));};
-    };
-  });
+  if (!navigator.storage?.getDirectory)
+    throw Error("These checks need OPFS. Use a fresh disposable browser profile with file storage enabled.");
+  const root = await navigator.storage.getDirectory();
+  for await (const name of root.keys()) if (name === DB_NAME) return false;
+  return true;
 }
 document.getElementById("run").onclick=async()=>{
   const button=document.getElementById("run"),status=document.getElementById("status");button.disabled=true;

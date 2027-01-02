@@ -55,11 +55,11 @@ library_file :: proc "c" (path_size, data_size: u32) -> i32 {
 }
 
 @(export)
-archive_export :: proc "c" () -> rawptr {
+archive_export :: proc "c" (wiki_only: u32) -> rawptr {
 	context = runtime.default_context()
 	mem.dynamic_arena_reset(&arena)
 	context.allocator = mem.dynamic_arena_allocator(&arena)
-	data, error := kernel.export_archive(&store)
+	data, error := kernel.export_archive(&store, wiki_only == 1)
 	output = data
 	if error != "" {output = ""}
 	return raw_data(output)

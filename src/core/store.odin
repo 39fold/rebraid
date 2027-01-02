@@ -14,6 +14,7 @@ import "core:unicode/utf8"
 MAX_LIBRARY_BYTES :: 128 << 20
 MAX_FILE_BYTES :: 25 << 20
 MAX_FILES :: 10_000
+MAX_PAGES :: 500
 APPLICATION :: "rebraid"
 POLICY :: `# Rebraid compilation policy
 
@@ -339,7 +340,7 @@ view :: proc(state: ^State) -> (result: View, error: string) {
 		}
 	}
 	if len(sources) > 1000 ||
-	   len(pages) > 500 ||
+	   len(pages) > MAX_PAGES ||
 	   len(reviews) > 1000 {return {}, "The library exceeds its source, page or review bound"}
 	// File iteration is unordered. Check each passage only after all sources
 	// and their originals have been verified for this exact tree.
@@ -477,6 +478,17 @@ commit :: proc(state: ^State, id: string, revision: i64) -> string {
 }
 
 item_key :: proc(kind, id: string) -> string {return join(kind, ":", id)}
+// The view includes every notes/ path. Only rows from SQLite's pages table
+// supply revisions, so a page smuggled into the generic file table must fail.
+sqlite_pages_match :: proc(pages: []portable.Page, revisions: json.Value) -> bool {
+	stored, ok := revisions.(json.Object)
+	if !ok || len(stored) != len(pages) {return false}
+	for page in pages {
+		if text(stored[page.node.id]) != page.node.hash {return false}
+	}
+	return true
+}
+
 catalogue :: proc(state: ^State, loaded: View, command: json.Object) -> json.Object {
 	items := make([dynamic]json.Object)
 	for source in loaded.sources {

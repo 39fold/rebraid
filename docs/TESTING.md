@@ -15,8 +15,9 @@ odin run build.odin -file -- test-browser
 ```
 
 Native tests enforce memory checks and warnings as errors. Open the printed
-`/tests/` URL in a fresh private window and choose **Run checks**. Inspect the
-embedded app, then stop the server. Tests use synthetic data, refuse an
+`/tests/` URL in a fresh private window and choose **Run checks**. If private
+mode disables OPFS, use a fresh disposable browser profile instead. Inspect
+the embedded app, then stop the server. Tests use synthetic data, refuse an
 existing library and never contact a model.
 
 For tooling changes, also check usage and cross-compilation.
@@ -55,6 +56,19 @@ at and beyond the boundary, including existing records.
 - **Storage.** Exercise reload, quota failure, lost replies, concurrent edits
   and library replacement during model work. Preserve drafts and prevent stale
   writes. Round-trip format-2 backups with Unicode, citations and timed captions.
+  Use a fresh OPFS directory. Compare SQLite files, receipt replay and revision
+  after worker restart, browser restart and an interrupted write. Verify a
+  standalone SQLite backup using an independent SQLite reader. Restore it on
+  a fresh test origin and check a damaged file leaves the current library intact.
+  Check that a one-handle pool can reopen and write. Reject altered Markdown
+  and pages misplaced in `files` on reload, export and restore.
+  Inspect the separate Markdown archive for published pages and exact quotes.
+- **Embeddings.** Use synthetic replies for automated checks. Verify that
+  editing, undoing, switching models and restoring invalidate obsolete vectors.
+  Expire indexing on page eight and verify another worker resumes with just
+  that page. Check that a late reply cannot
+  write after library replacement. In a separate live trial, record the local
+  model digest and dimensions and verify long pages without truncation.
 - **Connections.** Check isolated pages, dense maps, both endpoints, non-drag
   controls and stable selection and viewport. Check note conflicts and backup.
 - **[YouTube](../README.md#youtube-urls).** Check mixed separators, duplicates,
