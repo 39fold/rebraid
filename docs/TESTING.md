@@ -57,10 +57,10 @@ with generated notes, marks prerelease tags accordingly, and downloads and
 verifies both assets. It preserves existing notes and refuses to overwrite
 different files.
 
-To add missing downloads to an older release, run **Release → Run workflow**
-from `main` with the existing tag. A push to `main` can also request this with
-a final commit trailer such as `Release-Assets: v1.0.0`. Both paths test the
-tagged source and leave the tag unchanged.
+When the release workflow changes on `main`, it checks the most recent
+published stable release for missing downloads and fills any gaps.
+For any other release, run **Release → Run workflow** from `main` with the
+existing tag. Both paths test the tagged source and leave the tag unchanged.
 
 Download both files to the same directory. For example, verify version 1.2.0
 with `sha256sum -c rebraid-v1.2.0-browser.zip.sha256` before extracting it.
